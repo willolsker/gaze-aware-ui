@@ -1,0 +1,9 @@
+<component name="libraryTable">
+  <library name="Fieldwork-source">
+    <CLASSES>
+      <root url="jar://$PROJECT_DIR$/dist/Fieldwork-source.zip!/" />
+    </CLASSES>
+    <JAVADOC />
+    <SOURCES />
+  </library>
+</component>
