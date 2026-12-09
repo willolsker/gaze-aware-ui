@@ -17,7 +17,11 @@ export interface AttentionEpisode {
   confirmedAt: number | null
   lastSupportedAt: number
   retiredAt: number | null
+  departureDetectedAt?: number | null
 }
+
+export const confirmationRates = ['learned', 'bounded', 'generic'] as const
+export type ConfirmationRate = typeof confirmationRates[number]
 
 export interface EpisodeConfig {
   capture: number
@@ -40,11 +44,13 @@ interface Estimate extends AttentionEpisode {
   anchor: Point
   independentCount: number
   evidence: number
+  confirmationEvidence: number
 }
 
 const sampleGap = 210
 const maxEvidenceStep = 80
 const maxDrift = .075
+const departureEvidenceMs = 90
 
 export class EpisodeInference {
   active: Estimate | null = null
@@ -56,8 +62,10 @@ export class EpisodeInference {
   private unavailableSince = Infinity
   private serial = 0
   private through = -Infinity
+  private outsideSupport: { last: number; count: number; duration: number } | null = null
 
   noise: NoiseModel | null = null
+  confirmationRate: ConfirmationRate = 'learned'
   config: EpisodeConfig
   private changed: (episode: AttentionEpisode, t: number) => void
 
@@ -66,10 +74,15 @@ export class EpisodeInference {
     this.changed = changed
   }
 
+  get candidateSupportDeadline() {
+    return this.candidate ? this.candidate.lastSupportedAt + sampleGap : null
+  }
+
   reset(at = -Infinity) {
     this.active = this.candidate = null
     this.lastObservation = this.through = at
     this.unavailableSince = Infinity
+    this.outsideSupport = null
     this.confirmed = this.acquisition = this.lastLifetime = 0
   }
 
@@ -77,6 +90,7 @@ export class EpisodeInference {
     const episode = this.active
     if (!episode) return
     this.active = null
+    this.outsideSupport = null
     episode.phase = 'retired'
     episode.retiredAt = t
     this.lastLifetime = t - episode.confirmedAt!
@@ -86,14 +100,13 @@ export class EpisodeInference {
   advance(t: number) {
     if (!Number.isFinite(t) || t <= this.through) return
     this.through = t
-    if (this.candidate && t > this.candidate.lastSupportedAt + sampleGap) this.candidate = null
+    const candidateDeadline = this.candidateSupportDeadline
+    if (candidateDeadline !== null && t > candidateDeadline) this.candidate = null
     if (this.active) {
       const expires = Math.min(this.active.lastSupportedAt + this.config.trackingTimeout,
         this.unavailableSince + this.config.blinkTolerance)
-      if (t >= expires) {
-        this.retire(expires)
-        this.candidate = null
-      }
+      // The candidate has its own support window and can outlive the old episode.
+      if (t >= expires) this.retire(expires)
     }
   }
 
@@ -111,6 +124,7 @@ export class EpisodeInference {
     if (outside || eye !== 'open' || !Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(quality) ||
         quality < this.config.quality) {
       this.candidate = null
+      this.outsideSupport = null
       if (eye === 'blink') this.unavailableSince = Math.min(this.unavailableSince, t)
       return true
     }
@@ -132,13 +146,29 @@ export class EpisodeInference {
       const distance = Math.hypot(x - active.centroid.x, y - active.centroid.y)
       const anchored = Math.hypot(x - active.anchor.x, y - active.anchor.y)
       if (distance <= config.capture && supports(active,3.2) && anchored <= config.capture + maxDrift) {
+        this.outsideSupport = null
+        active.departureDetectedAt = null
         this.update(active, x, y, quality*reliability, t, measurement)
         this.candidate = null
         this.changed(active, t)
         return true
       }
-      if (!candidate && supports(active,4.3) && distance < Math.max(config.capture, config.departure) &&
-          anchored < Math.max(config.capture, config.departure) + maxDrift) return true
+      const departureRadius = Math.max(config.capture, config.departure)
+      const ambiguous = supports(active,4.3) && distance < departureRadius && anchored < departureRadius + maxDrift
+      if (ambiguous) {
+        this.outsideSupport = null
+        if (!candidate) return true
+      } else {
+        const outside = this.outsideSupport
+        if (!outside || t - outside.last > sampleGap) {
+          this.outsideSupport = { last: t, count: 1, duration: 0 }
+        } else {
+          outside.duration += Math.min(t - outside.last, maxEvidenceStep)
+          outside.last = t
+          outside.count++
+          if (outside.count >= 3 && outside.duration >= departureEvidenceMs) active.departureDetectedAt ??= t
+        }
+      }
     }
     const radius = config.capture * .8
     if (candidate && supports(candidate,3.5) && Math.hypot(x - candidate.centroid.x, y - candidate.centroid.y) <= radius &&
@@ -150,13 +180,13 @@ export class EpisodeInference {
         id: ++this.serial, phase: 'candidate', centroid: { x, y }, anchor: { x, y },
         dispersion: measurement ? {...measurement} : { xx: variance, xy: 0, yy: variance },
         independentCount:1, uncertainty: measurement ? (measurement.xx+measurement.yy)/2 : variance * 4,
-        confidence: 0, quality, evidence: 0, sampleCount: 1,
-        createdAt: t, confirmedAt: null, lastSupportedAt: t, retiredAt: null,
+        confidence: 0, quality, evidence: 0, confirmationEvidence: 0, sampleCount: 1,
+        createdAt: t, confirmedAt: null, lastSupportedAt: t, retiredAt: null, departureDetectedAt: null,
       }
       return true
     }
     const required = active ? Math.max(config.confirmation, config.departureDelay) : config.confirmation
-    if (candidate.sampleCount >= 3 && candidate.evidence >= required) {
+    if (candidate.sampleCount >= 3 && candidate.confirmationEvidence >= required) {
       this.retire(t)
       this.candidate = null
       this.active = candidate
@@ -173,12 +203,18 @@ export class EpisodeInference {
     const dt = Math.min(t - episode.lastSupportedAt, maxEvidenceStep)
     const independent=this.noise ? Math.min(1, dt/this.noise.independentMs) : 1
     // At most 55 ms of confirmation evidence per independent camera measurement.
-    const evidence = this.noise ? Math.min(dt, 55 * independent) * quality : dt * (.55 + .45 * quality)
+    const genericEvidence = dt * (.55 + .45 * quality)
+    const evidence = this.noise ? Math.min(dt, 55 * independent) * quality : genericEvidence
     episode.independentCount+=independent*quality
     episode.evidence += evidence
     episode.sampleCount++
     episode.lastSupportedAt = t
     const confirmed = episode.phase === 'active'
+    if (!confirmed) {
+      const confirmationEvidence = this.confirmationRate === 'generic' ? genericEvidence
+        : this.confirmationRate === 'bounded' && this.noise ? Math.max(evidence, .5 * dt * quality) : evidence
+      episode.confirmationEvidence += confirmationEvidence
+    }
     const { adaptation, capture, noiseFloor } = this.config
     const dx = x - episode.centroid.x, dy = y - episode.centroid.y
     const distance = Math.hypot(dx, dy)

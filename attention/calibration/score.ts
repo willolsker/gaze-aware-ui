@@ -61,7 +61,10 @@ export interface CalibrationCondition {
   strength: number
   elongation: number
   asymmetry: number
+  shortFinalHold?: boolean
 }
+
+export const shortFinalHoldMs = 3500
 
 export const conditions = {
   directional: { timeScale: 1, lookaheadMs: 340, strength: .65, elongation: .32, asymmetry: .25 },
@@ -72,7 +75,8 @@ export const conditions = {
 export function validCondition(c: CalibrationCondition | undefined) {
   return !!c && [c.timeScale, c.lookaheadMs, c.strength, c.elongation, c.asymmetry].every(Number.isFinite) &&
     c.timeScale >= 1 && c.timeScale <= 2 && c.lookaheadMs >= 0 && c.lookaheadMs <= 600 &&
-    [c.strength, c.elongation, c.asymmetry].every(v => v >= 0 && v <= 1)
+    [c.strength, c.elongation, c.asymmetry].every(v => v >= 0 && v <= 1) &&
+    (c.shortFinalHold === undefined || typeof c.shortFinalHold === 'boolean')
 }
 
 interface Segment extends Phrase {
@@ -121,6 +125,11 @@ move(0, 2450, -.075, -.015)
 hold(0, true, 9000)
 
 export const continuousDurationMs = continuous.at(-1)!.end
+const shortDurationMs = continuous.at(-1)!.start + shortFinalHoldMs
+
+export function continuousScoreDuration(condition: CalibrationCondition) {
+  return (condition.shortFinalHold ? shortDurationMs : continuousDurationMs) * condition.timeScale
+}
 
 export interface DirectionalField {
   dx: number
@@ -140,10 +149,12 @@ export interface ContinuousStimulus extends Stimulus {
   field: DirectionalField
 }
 
-function geometry(time: number, timeScale: number) {
-  const t = Math.min(continuousDurationMs, Math.max(0, time / timeScale))
+function geometry(time: number, condition: CalibrationCondition) {
+  const { timeScale } = condition
+  const end = condition.shortFinalHold ? shortDurationMs : continuousDurationMs
+  const t = Math.min(end, Math.max(0, time / timeScale))
   const p = continuous.find(p => t < p.end) ?? continuous.at(-1)!
-  const age = (t - p.start) * timeScale, length = (p.end - p.start) * timeScale
+  const age = (t - p.start) * timeScale, length = (Math.min(p.end, end) - p.start) * timeScale
   const u = age / length
   const [x0, y0] = sites[p.from], [x1, y1] = sites[p.to]
   if (p.context === 'rest') return { p, age, length, x: x0, y: y0, vx: 0, vy: 0, ax: 0, ay: 0 }
@@ -158,8 +169,8 @@ function geometry(time: number, timeScale: number) {
 }
 
 export function continuousStimulusAt(time: number, condition: CalibrationCondition, aspect: number): ContinuousStimulus {
-  const { p, age, length, x, y, vx, vy, ax, ay } = geometry(time, condition.timeScale)
-  const future = geometry(time + condition.lookaheadMs, condition.timeScale)
+  const { p, age, length, x, y, vx, vy, ax, ay } = geometry(time, condition)
+  const future = geometry(time + condition.lookaheadMs, condition)
   const dx = (future.x - x) * aspect, dy = future.y - y
   const displacement = Math.hypot(dx, dy)
   // At a direction reversal through zero displacement the shape becomes isotropic, so angle is immaterial.

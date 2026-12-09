@@ -67,6 +67,48 @@ test('retirement freezes geometry and uses its own exponential decay; diffusion 
   }
 })
 
+test('sustained departure dims independently, and provisional ink promotes without a flash', () => {
+  const lab = new AttentionFields()
+  lab.inference.config.confirmation = 360
+  lab.dynamics.config.provisionalField = true
+  const send = (start: number, end: number, x: number) => {
+    for (let t = start; t <= end; t += 20) {
+      lab.observe({ t, eye: 'open', quality: 1, point: { x, y: .4 } })
+      lab.advance(t)
+    }
+  }
+  send(0, 800, .15)
+  const [old] = lab.dynamics.fields
+  const opacity = old.opacity
+  send(820, 820, .85)
+  assert.equal(lab.dynamics.preview, null)
+  assert.equal(old.episode.departureDetectedAt, null)
+  assert.ok(old.opacity >= opacity)
+  send(840, 920, .15)
+
+  send(940, 1080, .85)
+  assert.equal(lab.inference.active, old.episode)
+  assert.equal(old.episode.departureDetectedAt, 1040)
+  assert.ok(old.opacity < opacity)
+  assert.ok(lab.dynamics.preview!.opacity > 0)
+  assert.equal(lab.dynamics.fields.length, 1)
+  send(1100, 1240, .15)
+  assert.equal(old.episode.departureDetectedAt, null)
+  assert.ok(old.opacity > .13)
+  lab.advance(1400)
+  assert.equal(lab.dynamics.preview, null)
+
+  send(1420, 1760, .85)
+  const preview = lab.dynamics.preview!
+  const candidateId = preview.episode.id
+  assert.ok(preview.opacity > 0 && preview.opacity <= lab.dynamics.config.maxOpacity * .25)
+  send(1780, 1780, .85)
+  assert.equal(lab.inference.active?.id, candidateId)
+  assert.equal(lab.dynamics.preview, null)
+  assert.equal(lab.dynamics.fields.at(-1)?.opacity, preview.opacity)
+  assert.equal(lab.dynamics.fields.length, 2)
+})
+
 test('stationary rendered state settles with bounded variation and no opacity modulation', () => {
   const lab = new AttentionFields()
   const centers: number[] = []

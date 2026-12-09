@@ -1,7 +1,7 @@
 import type { Config, Observation } from '../engine.ts'
 import type { Transform } from '../adapters/calibration.ts'
-import { validCondition, type CalibrationCondition, type ContinuousStimulus, type Stimulus } from './score.ts'
-import type { EpisodeConfig } from '../episodes.ts'
+import { shortFinalHoldMs, validCondition, type CalibrationCondition, type ContinuousStimulus, type Stimulus } from './score.ts'
+import { confirmationRates, type ConfirmationRate, type EpisodeConfig } from '../episodes.ts'
 import type { FieldConfig } from '../field-dynamics.ts'
 import { validNoise, type NoiseModel } from './profile.ts'
 
@@ -39,6 +39,7 @@ export interface ReplaySettings {
   field: FieldConfig
   allowedLateness: number
   priorNoise: NoiseModel | null
+  confirmationRate?: ConfirmationRate
 }
 export type CalibrationSession = Recording & (
   { version: 1; score: 'fieldwork-1' } |
@@ -47,6 +48,21 @@ export type CalibrationSession = Recording & (
 )
 
 export const captureTime = (o: CameraReading) => o.sampledAt ?? o.t
+
+/** Keep the recorded timings and observations through the shorter final hold. */
+export function shortenFinalHold(s: CalibrationSession): CalibrationSession {
+  const final = s.frames.at(-1)!
+  if (s.version !== 2 || !final.extended || final.age <= shortFinalHoldMs * s.condition.timeScale) {
+    throw new Error('Final-hold comparison needs a V2 recording with the full final hold.')
+  }
+  const end = final.scoreTime - final.age + shortFinalHoldMs * s.condition.timeScale
+  const frames = s.frames.filter(frame => frame.scoreTime <= end)
+  const cutoff = frames.at(-1)!.t
+  return { ...s, condition: { ...s.condition, shortFinalHold: true }, frames,
+    observations: s.observations.filter(o => captureTime(o) <= cutoff),
+    ticks: s.ticks.filter(t => t <= cutoff + s.replay.allowedLateness),
+  }
+}
 
 function config(value: unknown, numbers: string[], flags: string[] = []) {
   if (!value || typeof value !== 'object') return false
@@ -65,8 +81,10 @@ export function isSession(value: unknown): value is CalibrationSession {
         !config(s.replay.engine, ['smoothing', 'persistence'], ['prediction']) ||
         !config(s.replay.episode, ['capture', 'departure', 'confirmation', 'departureDelay', 'quality',
           'blinkTolerance', 'trackingTimeout', 'noiseFloor', 'adaptation']) ||
+        !(s.replay.confirmationRate === undefined || confirmationRates.includes(s.replay.confirmationRate)) ||
         !config(s.replay.field, ['emergence', 'centroid', 'covariance', 'dissipation', 'minExtent', 'maxExtent',
           'initialExtent', 'maxOpacity', 'diffusion', 'diffusionTime'], ['isotropic']) ||
+        ![s.replay.field.departureDimming, s.replay.field.provisionalField].every(v => v === undefined || typeof v === 'boolean') ||
         ![s.replay.field.emergence, s.replay.field.centroid, s.replay.field.covariance,
           s.replay.field.dissipation, s.replay.field.diffusionTime, s.replay.episode.adaptation].every(n => n > 0) ||
         !finite(s.replay.allowedLateness) || s.replay.allowedLateness < 0 ||

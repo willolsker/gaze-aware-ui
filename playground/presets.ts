@@ -1,4 +1,4 @@
-import { episodeDefaults } from '../attention/episodes'
+import { episodeDefaults, type ConfirmationRate } from '../attention/episodes'
 import { fieldDefaults } from '../attention/field-dynamics'
 
 export type Display = 'Fields' | 'Raw point' | 'Filtered point' | 'Invisible'
@@ -14,6 +14,7 @@ export const appearanceDefaults = {
 
 export const defaultConfig = {
   episode: { ...episodeDefaults },
+  confirmationRate: 'learned' as ConfirmationRate,
   field: { ...fieldDefaults },
   appearance: { ...appearanceDefaults },
 }

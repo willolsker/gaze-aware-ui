@@ -1,4 +1,5 @@
 import { distance, type Point } from '../engine.ts'
+import type { ConfirmationRate } from '../episodes.ts'
 import type { Transform } from '../adapters/calibration.ts'
 import { heldFrame, median } from './alignment.ts'
 import type { NoiseModel } from './profile.ts'
@@ -7,6 +8,7 @@ import { replayCalibration } from './replay.ts'
 
 const radius = .10 // viewport heights, shared across replay stages
 const freshness = 250
+const visibleOpacity = .02
 const names = ['corrected', 'filtered', 'inference', 'rendered'] as const
 type Stage = typeof names[number]
 type Signals = Record<Stage, Point | null>
@@ -23,8 +25,15 @@ interface Visit {
   acquired: Record<Stage, number | null>
   atOld: Set<Stage>
   ids: Set<number>
+  oldEpisodeId: number | null
+  oldLastSupport: number | null
+  oldDepartureDetected: number | null
+  oldRetired: number | null
+  firstOnTargetConfirmation: number | null
+  previewAcquired: number | null
 }
-export function evaluateEpisodes(s: CalibrationSession, map: Transform, noise: NoiseModel | null) {
+export function evaluateEpisodes(s: CalibrationSession, map: Transform, noise: NoiseModel | null,
+  confirmationRate?: ConfirmationRate) {
   const aspect = s.width / s.height
   const first = [...Map.groupBy(s.frames, f => f.segment).values()].map(frames => frames[0])
   const visits = first.flatMap((frame, i): Visit[] => {
@@ -33,7 +42,9 @@ export function evaluateEpisodes(s: CalibrationSession, map: Transform, noise: N
     return [{
       frame, start: frame.t - frame.age, approach, previousRest,
       startMove: approach?.context === 'pursuit' ? approach.t - approach.age : null,
-      departed: stages(() => null), acquired: stages(() => null), atOld: new Set(), ids: new Set()
+      departed: stages(() => null), acquired: stages(() => null), atOld: new Set(), ids: new Set(),
+      oldEpisodeId: null, oldLastSupport: null, oldDepartureDetected: null, oldRetired: null,
+      firstOnTargetConfirmation: null, previewAcquired: null,
     }]
   })
   const restById = new Map(visits.map(v => [v.frame.segment, v]))
@@ -47,11 +58,22 @@ export function evaluateEpisodes(s: CalibrationSession, map: Transform, noise: N
   let jumpOrigin: Frame | undefined
   const timeline: { id: number; phase: 'confirmed' | 'retired'; observationMs: number; replayMs: number }[] = []
   const persistence = stages(() => ({ visibleMs: 0, staleMs: 0, staleAgainstNewEvidenceMs: 0 }))
-  for (const r of replayCalibration(s, map, noise)) {
+  const retiredFields = { visibleMs: 0, awayFromNewEvidenceMs: 0 }
+  const tails = new Map<number, { id: number; retirementMs: number; visibleMs: number }>()
+  const visibleRetiredIds = new Set<number>()
+  let previewVisibleMs = 0
+  for (const r of replayCalibration(s, map, noise, confirmationRate)) {
     const { frame: f, t, episode, fields } = r
     if (t > s.frames.at(-1)!.t) break
-    if (r.retired) timeline.push({ id: r.retired.id, phase: 'retired', observationMs: r.retired.retiredAt! - s.origin, replayMs: t - s.origin })
-    if (r.confirmed) timeline.push({ id: r.confirmed.id, phase: 'confirmed', observationMs: r.confirmed.confirmedAt! - s.origin, replayMs: t - s.origin })
+    for (const event of r.transitions) {
+      if (event.phase === 'retired') {
+        const retirementMs = event.retiredAt! - s.origin
+        timeline.push({ id: event.id, phase: 'retired', observationMs: retirementMs, replayMs: t - s.origin })
+        tails.set(event.id, { id: event.id, retirementMs, visibleMs: 0 })
+      } else {
+        timeline.push({ id: event.id, phase: 'confirmed', observationMs: event.confirmedAt! - s.origin, replayMs: t - s.origin })
+      }
+    }
     const dt = priorTick === null ? 0 : Math.min(150, t - priorTick)
     priorTick = t
     const target = { x: f.x * aspect, y: f.y }
@@ -60,23 +82,34 @@ export function evaluateEpisodes(s: CalibrationSession, map: Transform, noise: N
     const fresh = r.correctedAt !== null && t - r.correctedAt <= freshness
     const episodeFresh = episode !== null && t - episode.lastSupportedAt <= freshness
     const activeInk = fields.find(field => field.id === episode?.id)
-    const rendered = activeInk && activeInk.opacity >= .02 ? activeInk.center : null
+    const rendered = activeInk && activeInk.opacity >= visibleOpacity ? activeInk.center : null
+    const preview = r.preview && r.preview.opacity >= visibleOpacity ? r.preview.center : null
     const signals: Signals = { corrected: fresh ? corrected : null, filtered: fresh ? filtered : null,
       inference: episodeFresh ? episode.centroid : null, rendered }
 
     for (const stage of names) {
       const stats = persistence[stage]
-      const visibleFields = stage === 'rendered' ? fields.filter(field => field.opacity >= .02) : null
-      const present = stage === 'corrected' ? corrected : stage === 'filtered' ? filtered : episode?.centroid
-      if (visibleFields ? !visibleFields.length : !present) continue
+      const present = stage === 'corrected' ? corrected : stage === 'filtered' ? filtered
+        : stage === 'rendered' ? rendered : episode?.centroid
+      if (!present) continue
       stats.visibleMs += dt
-      const stale = stage === 'rendered' ? visibleFields!.some(field => field.id !== episode?.id || !episodeFresh)
-        : stage === 'inference' ? !episodeFresh : !fresh
+      const stale = stage === 'inference' || stage === 'rendered' ? !episodeFresh : !fresh
       if (stale) stats.staleMs += dt
-      if (fresh && corrected &&
-          (visibleFields ? visibleFields.some(field => distance(field.center, corrected) > radius) : distance(present!, corrected) > radius))
+      if (fresh && corrected && distance(present, corrected) > radius)
         stats.staleAgainstNewEvidenceMs += dt
     }
+    visibleRetiredIds.clear()
+    let tailAway = false
+    for (const field of fields) {
+      if (field.id === episode?.id || field.opacity < visibleOpacity) continue
+      visibleRetiredIds.add(field.id)
+      const tail = tails.get(field.id)
+      if (tail) tail.visibleMs += dt
+      if (fresh && corrected && distance(field.center, corrected) > radius) tailAway = true
+    }
+    if (visibleRetiredIds.size) retiredFields.visibleMs += dt
+    if (tailAway) retiredFields.awayFromNewEvidenceMs += dt
+    if (preview) previewVisibleMs += dt
 
     if (f.context === 'relocation' && heldFrame(f)) {
       if (jumpOrigin?.segment !== f.segment) jumpOrigin = f
@@ -90,9 +123,15 @@ export function evaluateEpisodes(s: CalibrationSession, map: Transform, noise: N
     }
 
     const outgoing = outgoingById.get(f.segment)
-    if (outgoing && (outgoing.startMove === null || t >= outgoing.startMove - 350)) for (const stage of names) {
-      const point = signals[stage]
-      if (point && distance(point, target) <= radius) outgoing.atOld.add(stage)
+    if (outgoing && (outgoing.startMove === null || t >= outgoing.startMove - 350)) {
+      for (const stage of names) {
+        const point = signals[stage]
+        if (point && distance(point, target) <= radius) outgoing.atOld.add(stage)
+      }
+      if (episodeFresh && distance(episode.centroid, target) <= radius) {
+        outgoing.oldEpisodeId = episode.id
+        outgoing.oldLastSupport = episode.lastSupportedAt
+      }
     }
     const visit = restById.get(f.segment)
     const entering = approachById.get(f.segment) ?? visit
@@ -103,8 +142,16 @@ export function evaluateEpisodes(s: CalibrationSession, map: Transform, noise: N
         if (entering.atOld.has(stage) && point && distance(point, old) > radius)
           entering.departed[stage] ??= t - entering.startMove
       }
+      const oldEpisode = episode?.id === entering.oldEpisodeId ? episode
+        : r.transitions.find(event => event.phase === 'retired' && event.id === entering.oldEpisodeId)
+      if (oldEpisode) {
+        entering.oldLastSupport = oldEpisode.lastSupportedAt
+        entering.oldDepartureDetected ??= oldEpisode.departureDetectedAt ?? null
+        entering.oldRetired = oldEpisode.retiredAt
+      }
     }
     if (!visit) continue
+    if (preview && distance(preview, target) <= radius) visit.previewAcquired ??= Math.max(0, t - visit.start)
     for (const stage of names) {
       const point = signals[stage]
       if (!point || distance(point, target) > radius) continue
@@ -116,8 +163,9 @@ export function evaluateEpisodes(s: CalibrationSession, map: Transform, noise: N
       motion.last = { point, segment: f.segment, t }
     }
     const supported = episodeFresh && distance(target, episode.centroid) <= radius
-    if (r.confirmed && !supported) offTargetConfirmations++
+    offTargetConfirmations += r.transitions.filter(event => event.phase === 'active' && distance(target, event.centroid) > radius).length
     if (!supported) continue
+    visit.firstOnTargetConfirmation ??= episode.confirmedAt
     visit.ids.add(episode.id)
     if (f.age < 300 || !activeInk) continue
     if (prior?.id === episode.id && prior.segment === f.segment) {
@@ -137,12 +185,23 @@ export function evaluateEpisodes(s: CalibrationSession, map: Transform, noise: N
     continuousVisits: visits.map(v => ({ visitId: v.frame.segment, startMs: v.start - s.origin,
       movementStartMs: v.startMove === null ? null : v.startMove - s.origin,
       confirmedEpisodes: [...v.ids], previousTargetSupported: [...v.atOld],
+      previousEpisodeId: v.oldEpisodeId,
+      previousLastSupportMsFromMotionStart: v.oldLastSupport === null || v.startMove === null ? null : v.oldLastSupport - v.startMove,
+      previousDepartureDetectedMsFromMotionStart: v.oldDepartureDetected === null || v.startMove === null ? null : v.oldDepartureDetected - v.startMove,
+      previousRetiredMsFromMotionStart: v.oldRetired === null || v.startMove === null ? null : v.oldRetired - v.startMove,
+      previousRetiredFieldVisibleMs: v.oldEpisodeId === null ? null : tails.get(v.oldEpisodeId)?.visibleMs ?? null,
+      confirmationMsOfFirstOnTargetEpisodeFromHoldStart: v.firstOnTargetConfirmation === null ? null : v.firstOnTargetConfirmation - v.start,
+      previewVisibleMsFromHoldStart: v.previewAcquired,
       departureMsFromMotionStart: v.departed, acquisitionMsFromHoldStart: v.acquired })),
     medianAcquisitionByStageMs: stages(stage => summary(delays(stage))),
     medianOnTargetShiftByStagePx: stages(stage => summary(restMotion[stage].shifts)),
     missedJumps: s.version === 1 ? [...jumps.values()].filter(j => j.acquisition === null).length : null,
     relocationDelaysMs: s.version === 1 ? [...jumps.values()].flatMap(j => j.acquisition === null ? [] : [j.acquisition]) : null,
     persistence,
+    retiredFields: { ...retiredFields, episodes: [...tails.values()].map(tail => ({
+      ...tail, visibleAtEnd: visibleRetiredIds.has(tail.id),
+    })) },
+    previewVisibleMs,
     timeline,
   }
 }

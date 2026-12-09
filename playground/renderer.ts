@@ -108,16 +108,21 @@ export class FieldRenderer {
   draw(runtime: AttentionRuntime, appearance: LabConfig['appearance'], diagnostics: Diagnostics,
     scene: Scene, concealed: boolean, calibrating: boolean) {
     const lab = runtime.fields!
-    const { fields } = lab.dynamics
+    const { fields, preview } = lab.dynamics
     const { raw, position } = runtime.engine.state
     const aspect = lab.aspect
     if (this.fieldInk) this.clear(this.paint)
-    this.fieldInk = !calibrating && appearance.display === 'Fields' && fields.length > 0
+    this.fieldInk = !calibrating && appearance.display === 'Fields' && (fields.length > 0 || preview !== null)
     if (this.fieldInk) {
       this.stamp(appearance.color, appearance.softness)
       for (const field of fields) {
         this.transform(this.paint, field.center, field.covariance, cutoff)
         this.paint.globalAlpha = field.opacity / displayCeiling
+        this.paint.drawImage(this.texture, -1, -1, 2, 2)
+      }
+      if (preview) {
+        this.transform(this.paint, preview.center, preview.covariance, cutoff)
+        this.paint.globalAlpha = preview.opacity / displayCeiling
         this.paint.drawImage(this.texture, -1, -1, 2, 2)
       }
     }

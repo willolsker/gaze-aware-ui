@@ -1,12 +1,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { identity, transformPoint } from '../attention/adapters/calibration.ts'
-import { stimulusAt, durationMs, conditions, continuousDurationMs, continuousStimulusAt, haloStops } from '../attention/calibration/score.ts'
+import { stimulusAt, durationMs, conditions, continuousDurationMs, continuousScoreDuration, continuousStimulusAt, haloStops } from '../attention/calibration/score.ts'
 import { align, error, frameAt, heldFrame, median } from '../attention/calibration/alignment.ts'
 import { fitSession } from '../attention/calibration/fit.ts'
 import { validNoise } from '../attention/calibration/profile.ts'
 import { EpisodeInference, episodeDefaults } from '../attention/episodes.ts'
-import { captureTime, isSession, recordFrame, type CalibrationSession } from '../attention/calibration/session.ts'
+import { captureTime, isSession, recordFrame, shortenFinalHold, type CalibrationSession } from '../attention/calibration/session.ts'
 import { replayCalibration } from '../attention/calibration/replay.ts'
 import { fieldDefaults } from '../attention/field-dynamics.ts'
 import { defaults } from '../attention/engine.ts'
@@ -243,6 +243,28 @@ test('V2 export round trips fit, fixed capture associations and downstream repla
   assert.equal(replay.find(row => row.observationT !== null)?.t, first.deliveredAt)
   assert.ok(replay.some(row => row.filtered && row.corrected && row.filtered.x !== row.corrected.x))
   assert.ok(p.episodeValidation.calibrated.timeline.some(e => e.phase === 'retired'))
+  const { retiredFields, persistence } = p.episodeValidation.calibrated
+  assert.ok(retiredFields.visibleMs > persistence.rendered.staleMs)
+  assert.ok(retiredFields.episodes.some(e => e.visibleMs > 0))
+  assert.ok(p.episodeValidation.calibrated.continuousVisits.some(v => v.previousLastSupportMsFromMotionStart !== null))
+})
+
+test('shortening the held-out final fixation preserves the training score and reports each visit', () => {
+  const s = continuousRecording()
+  const short = shortenFinalHold(s)
+  assert.ok(isSession(short))
+  const shortCondition = { ...s.condition, shortFinalHold: true }
+  const shortDuration = continuousScoreDuration(shortCondition)
+  assert.equal(continuousDurationMs - shortDuration, 5500)
+  assert.deepEqual(continuousStimulusAt(53_000, shortCondition, 1.6), sampleScore(53_000))
+  assert.equal(continuousStimulusAt(64_000, shortCondition, 1.6).age, 3500)
+  const fullFit = fitSession(s), shortFit = fitSession(short)
+  assert.deepEqual(shortFit.transform, fullFit.transform)
+  assert.equal(shortFit.lagMs, fullFit.lagMs)
+  assert.equal(shortFit.independentMs, fullFit.independentMs)
+  assert.ok(shortFit.accepted)
+  assert.ok(shortFit.validation.count < fullFit.validation.count)
+  assert.deepEqual(shortFit.validation.visitsAndSegments.slice(0, -1), fullFit.validation.visitsAndSegments.slice(0, -1))
 })
 test('negative apparent lag is allowed for pursuit diagnostics and missing evidence stays unavailable', () => {
   const s = continuousRecording(-120)

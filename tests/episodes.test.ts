@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { EpisodeInference } from '../attention/episodes.ts'
+import { confirmationRates, EpisodeInference, episodeDefaults } from '../attention/episodes.ts'
 import { AttentionFields } from '../attention/attention-fields.ts'
 import { replaySource, syntheticSample } from '../attention/adapters/sources.ts'
 import type { Observation } from '../attention/engine.ts'
@@ -118,6 +118,48 @@ test('short blinks and invalid positions hold geometry, long loss retires and re
   const second = manager.active!
   manager.advance(2060)
   assert.equal(second.retiredAt, 2050)
+})
+
+test('a supported replacement keeps its evidence when the old episode times out', () => {
+  const manager = new EpisodeInference({ ...episodeDefaults, trackingTimeout: 350 })
+  const cov = { xx: .001, xy: 0, yy: .001 }
+  manager.noise = { global: cov, cells: Array(9).fill(cov), independentMs: 200 }
+  send(manager, 0, 800, .25)
+  const old = manager.active!
+  send(manager, 820, 1140, .75)
+  const next = manager.candidate!
+  const evidence = next.confirmationEvidence
+  manager.advance(1150)
+  assert.equal(old.retiredAt, 1150)
+  assert.equal(manager.active, null)
+  assert.equal(manager.candidate, next)
+  assert.equal(next.confirmationEvidence, evidence)
+  send(manager, 1160, 1300, .75)
+  assert.equal(manager.active, next)
+  assert.equal(manager.acquisition, 440)
+
+  send(manager, 1320, 1400, .25)
+  assert.ok(manager.candidate)
+  manager.advance(1700)
+  assert.equal(manager.candidate, null)
+})
+
+test('the confirmation-rate comparison preserves the learned candidate geometry and noise evidence', () => {
+  const cov = { xx: .001, xy: .0001, yy: .001 }
+  const runs = confirmationRates.map(rate => {
+    const manager = new EpisodeInference()
+    manager.noise = { global: cov, cells: Array(9).fill(cov), independentMs: 200 }
+    manager.confirmationRate = rate
+    for (let t = 0; t <= 100; t += 20) manager.observe(gaze(t, .25 + .005 * Math.sin(t), .5, .83), 1)
+    const { confirmationEvidence, ...statistics } = structuredClone(manager.candidate!)
+    send(manager, 120, 650, .25)
+    return { confirmationEvidence, statistics, confirmedAt: manager.active!.confirmedAt! }
+  })
+  const [learned, bounded, generic] = runs
+  assert.deepEqual(bounded.statistics, learned.statistics)
+  assert.deepEqual(generic.statistics, learned.statistics)
+  assert.ok(learned.confirmationEvidence < bounded.confirmationEvidence && bounded.confirmationEvidence < generic.confirmationEvidence)
+  assert.ok(learned.confirmedAt > bounded.confirmedAt && bounded.confirmedAt > generic.confirmedAt)
 })
 
 test('regular and batched replay at 30, 60 and 120 Hz give equivalent statistical and visual state', () => {

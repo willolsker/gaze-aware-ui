@@ -55,15 +55,18 @@ export function fitSession(session: CalibrationSession): CalibrationProfile {
   const coverage = new Set(rows.filter(p => !p.test && p.weight > .15).map(p => cellIndex(p.target.x, p.target.y))).size / 9
   const stats = characterize(rows, m, session)
   const correlation = motionScore(best.rows, m)
+  const segments = [...Map.groupBy(test, p => p.frame.segment)].map(([segment, list]) => ({
+    segment, context: list[0].frame.context, count: list.length,
+    medianPx: median(list.map(p => error(p, m, aspect) * session.height)),
+  }))
   const validation = {
     count: test.length, medianPx: test.length ? median(errors) : null,
     p90Px: test.length ? errors[Math.floor(test.length * .9)] : null,
     baselineMedianPx: baseline && test.length ? median(test.map(p => error(p, baseline, aspect) * session.height)) : null,
     rawMedianPx: test.length ? median(test.map(p => error(p, identity, aspect) * session.height)) : null,
     priorMedianPx: test.length ? median(test.map(p => error(p, session.prior, aspect) * session.height)) : null,
-    visitsAndSegments: [...Map.groupBy(test, p => p.frame.segment)].map(([segment, list]) => ({
-      segment, context: list[0].frame.context, count: list.length
-    }))
+    medianOfSegmentMediansPx: segments.length ? median(segments.map(s => s.medianPx)) : null,
+    visitsAndSegments: segments,
   }
   const issues: string[] = []
   if (!fitted || Math.abs(m[0] * m[4] - m[1] * m[3]) <= .015) issues.push('Degenerate spatial fit')

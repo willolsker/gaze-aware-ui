@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import type { EpisodeConfig } from '../attention/episodes'
+import { confirmationRates, type ConfirmationRate, type EpisodeConfig } from '../attention/episodes'
 import type { FieldConfig } from '../attention/field-dynamics'
 import { displayCeiling, type Diagnostics } from './renderer'
 import { presets, type Display, type LabConfig, type Scene } from './presets'
@@ -9,14 +9,14 @@ const inference: Parameters<EpisodeConfig> = [
   ['capture', 'Capture radius (vh)', 2, 25, 0.5],
   ['departure', 'Departure radius (vh)', 2, 35, 0.5],
   ['confirmation', 'Acquisition evidence (ms)', 30, 450, 10],
-  ['departureDelay', 'Departure evidence (ms)', 30, 500, 10],
+  ['departureDelay', 'Replacement evidence (ms)', 30, 500, 10],
   ['quality', 'Minimum quality (%)', 1, 100, 1],
   ['blinkTolerance', 'Blink tolerance (ms)', 80, 900, 10],
   ['trackingTimeout', 'Loss timeout (ms)', 250, 1800, 10],
   ['noiseFloor', 'Measurement floor (vh)', .5, 8, 0.1],
   ['adaptation', 'Statistical convergence (ms)', 100, 1800, 10],
 ]
-const dynamics: Parameters<Omit<FieldConfig, 'isotropic'>> = [
+const dynamics: Parameters<Omit<FieldConfig, 'isotropic' | 'departureDimming' | 'provisionalField'>> = [
   ['emergence', 'Emergence (ms)', 50, 1500, 10],
   ['centroid', 'Centroid convergence (ms)', 150, 3500, 10],
   ['covariance', 'Shape convergence (ms)', 150, 4000, 10],
@@ -76,6 +76,10 @@ export function ConfigurationPanel({ config, change, appearance, diagnostics, se
       </select>
     </label>
     <details><summary>Episode inference</summary>
+      <label className="lab-row">Confirmation rate<select value={config.confirmationRate}
+        onChange={e => change({ ...config, confirmationRate: e.target.value as ConfirmationRate })}>
+        {confirmationRates.map(rate => <option key={rate} value={rate}>{rate[0].toUpperCase() + rate.slice(1)}</option>)}
+      </select></label>
       {inference.map(([key, label, min, max, step]) => {
         const scale = label.includes('(ms)') ? 1 : 100
         return <Numeric key={key} {...{ label, min, max, step }} value={config.episode[key] * scale}
@@ -88,6 +92,10 @@ export function ConfigurationPanel({ config, change, appearance, diagnostics, se
         return <Numeric key={key} {...{ label, min, max, step }} value={config.field[key] * scale}
           update={value => change({ ...config, field: { ...config.field, [key]: value / scale } })}/>
       })}
+      <label className="lab-check"><input type="checkbox" checked={config.field.departureDimming}
+        onChange={e => change({ ...config, field: { ...config.field, departureDimming: e.target.checked } })}/>Dim on sustained departure</label>
+      <label className="lab-check"><input type="checkbox" checked={config.field.provisionalField}
+        onChange={e => change({ ...config, field: { ...config.field, provisionalField: e.target.checked } })}/>Show provisional field</label>
     </details>
     <details><summary>Appearance</summary>
       <label className="lab-row">Display<select value={config.appearance.display}

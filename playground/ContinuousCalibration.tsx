@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react'
 import type { CameraSource } from '../attention/adapters/camera'
 import type { AttentionRuntime } from '../attention/runtime'
-import { conditions, continuousStimulusAt, continuousDurationMs, haloStops } from '../attention/calibration/score'
+import { conditions, continuousStimulusAt, continuousScoreDuration, haloStops } from '../attention/calibration/score'
 import { captureTime, recordFrame, type CalibrationSession, type ReplaySettings } from '../attention/calibration/session'
 import { fitSession } from '../attention/calibration/fit'
 import type { CalibrationProfile } from '../attention/calibration/profile'
@@ -10,6 +10,7 @@ interface Props {
   camera: CameraSource
   runtime: AttentionRuntime
   color: string
+  shortFinalHold: boolean
   finish: (s: CalibrationSession, p: CalibrationProfile) => void
   cancel: () => void
 }
@@ -28,7 +29,7 @@ function palette(color: string) {
   return { background, ink }
 }
 
-export function ContinuousCalibration({ camera, runtime, color, finish, cancel }: Props) {
+export function ContinuousCalibration({ camera, runtime, color, shortFinalHold, finish, cancel }: Props) {
   const dialog = useRef<HTMLDialogElement>(null), form = useRef<HTMLDivElement>(null), core = useRef<HTMLElement>(null)
   const field = useRef<HTMLDivElement>(null), forward = useRef<HTMLElement>(null), backward = useRef<HTMLElement>(null)
   const appearance = palette(color)
@@ -36,11 +37,12 @@ export function ContinuousCalibration({ camera, runtime, color, finish, cancel }
     const el = dialog.current!, node = form.current!, dot = core.current!
     const surround = field.current!, front = forward.current!, back = backward.current!
     const preset = new URLSearchParams(location.search).get('calibration')
-    const condition = { ...conditions[preset === 'isotropic' || preset === 'slower' ? preset : 'directional'] }
+    const condition = { ...conditions[preset === 'isotropic' || preset === 'slower' ? preset : 'directional'], shortFinalHold }
     const lab = runtime.fields!
     const prior = lab.inference.noise
     const replay: ReplaySettings = {
       engine: { ...runtime.engine.config }, episode: { ...lab.inference.config }, field: { ...lab.dynamics.config },
+      confirmationRate: lab.inference.confirmationRate,
       allowedLateness: camera.allowedLateness,
       priorNoise: prior ? { global: prior.global, cells: prior.cells, support: prior.support, independentMs: prior.independentMs } : null
     }
@@ -52,7 +54,7 @@ export function ContinuousCalibration({ camera, runtime, color, finish, cancel }
       frames: [], observations: [], ticks: [], condition, replay, appearance: palette(color)
     }
     const stop = runtime.subscribe(() => s.ticks.push(runtime.engine.state.t))
-    const duration = continuousDurationMs * condition.timeScale
+    const duration = continuousScoreDuration(condition)
     const aspect = s.width / s.height
     let cutoff = Infinity, drainTimer = 0, id = 0
     camera.onReading = o => { if (captureTime(o) >= origin && captureTime(o) <= cutoff) s.observations.push(o) }
@@ -90,7 +92,7 @@ export function ContinuousCalibration({ camera, runtime, color, finish, cancel }
       camera.onReading = null
       el.close()
     }
-  }, [camera, runtime, color, finish, cancel])
+  }, [camera, runtime, color, shortFinalHold, finish, cancel])
   return <dialog ref={dialog} className="calibration continuous" style={{ background: appearance.background, color: appearance.ink }}
     aria-label="Follow the moving light with your eyes" onCancel={cancel}>
     <div ref={form} className="cal-form">

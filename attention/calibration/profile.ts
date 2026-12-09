@@ -21,7 +21,8 @@ export interface CalibrationProfile extends NoiseModel {
   temporalCorrelation: number
   validation: { count: number; medianPx: number | null; p90Px: number | null; baselineMedianPx: number | null;
     rawMedianPx: number | null; priorMedianPx: number | null;
-    visitsAndSegments: { segment: number; context: string; count: number }[] }
+    medianOfSegmentMediansPx?: number | null;
+    visitsAndSegments: { segment: number; context: string; count: number; medianPx?: number }[] }
   episodeValidation: { baseline: ReturnType<typeof evaluateEpisodes> | null; prior: ReturnType<typeof evaluateEpisodes>;
     calibratedGeneric: ReturnType<typeof evaluateEpisodes>; calibrated: ReturnType<typeof evaluateEpisodes> }
   stationaryTransform: Transform | null

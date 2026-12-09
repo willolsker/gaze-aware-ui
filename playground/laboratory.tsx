@@ -65,6 +65,7 @@ function Laboratory() {
   const [notice, setNotice] = useState('')
   const [ready, setReady] = useState(false)
   const [procedure, setProcedure] = useState<true | null>(null)
+  const [shortFinalHold, setShortFinalHold] = useState(false)
   const [result,setResult]=useState<CalibrationProfile|null>(savedProfile)
   const traceFile=useRef<HTMLInputElement>(null)
   const calibrationTrace=useRef<CalibrationSession|null>(null)
@@ -294,8 +295,9 @@ function Laboratory() {
 
   function changeConfig(next: LabConfig, reset = false) {
     setConfig(next)
-    if (!reset && JSON.stringify(next.episode) === JSON.stringify(config.episode) &&
+    if (!reset && next.confirmationRate === config.confirmationRate && JSON.stringify(next.episode) === JSON.stringify(config.episode) &&
         JSON.stringify(next.field) === JSON.stringify(config.field)) return
+    lab.inference.confirmationRate = next.confirmationRate
     lab.configure(next.episode, next.field, runtime.clock())
     if (mode === 'Replay' || mode === 'Synthetic') restart()
   }
@@ -364,6 +366,8 @@ function Laboratory() {
             <div className="lab-status"><output ref={status}>Waiting</output>{notice && <p role="status">{notice}</p>}</div>
             {mode === 'Camera' && ready && <div className="lab-actions">
               <button onClick={startCalibration}>Repeat calibration</button>
+              <label className="lab-check"><input type="checkbox" checked={shortFinalHold}
+                onChange={e => setShortFinalHold(e.target.checked)}/>Short final hold</label>
             </div>}
             <details><summary>Calibration measurements</summary>
               <button onClick={()=>traceFile.current?.click()}>Refit recording</button>
@@ -446,7 +450,7 @@ function Laboratory() {
       </section>}
     </div>}
     {procedure && camera.current && <ContinuousCalibration camera={camera.current} runtime={runtime}
-      color={config.appearance.color} finish={completeCalibration} cancel={cancelCalibration}/>}
+      color={config.appearance.color} shortFinalHold={shortFinalHold} finish={completeCalibration} cancel={cancelCalibration}/>}
   </div>
 }
 

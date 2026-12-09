@@ -13,12 +13,15 @@ export interface FieldConfig {
   isotropic: boolean
   diffusion: number
   diffusionTime: number
+  departureDimming?: boolean
+  provisionalField?: boolean
 }
 
 export const fieldDefaults: FieldConfig = {
   emergence: 180, centroid: 900, covariance: 1200, dissipation: 2000,
   minExtent: .046, maxExtent: .14, initialExtent: .095, maxOpacity: .16,
   isotropic: false, diffusion: 0, diffusionTime: 2600,
+  departureDimming: true, provisionalField: false,
 }
 
 export interface RenderedAttentionField {
@@ -41,6 +44,8 @@ interface Field extends RenderedAttentionField {
 
 const limit = 12
 const negligible = .0015
+const previewDelay = 90
+const previewOpacity = .25
 
 function targetCovariance(out: Covariance2D, episode: AttentionEpisode, cfg: FieldConfig) {
   const { xx, xy, yy } = episode.dispersion
@@ -60,6 +65,9 @@ export class FieldDynamics {
   readonly fields: Field[] = []
   private active: Field | null = null
   private time: number | null = null
+  private dimmed = false
+  private previewSupported = false
+  preview: RenderedAttentionField | null = null
 
   config: FieldConfig
 
@@ -71,6 +79,22 @@ export class FieldDynamics {
     this.fields.length = 0
     this.active = null
     this.time = null
+    this.dimmed = this.previewSupported = false
+    this.preview = null
+  }
+
+  feedback(candidate: AttentionEpisode | null, departed: boolean, t: number) {
+    const dimmed = departed && !!this.config.departureDimming
+    const supported = this.config.provisionalField && candidate && candidate.sampleCount >= 3 &&
+      candidate.lastSupportedAt - candidate.createdAt >= previewDelay
+    if (dimmed !== this.dimmed || this.preview || supported) this.advance(t)
+    this.dimmed = dimmed
+    this.previewSupported = !!supported
+    if (supported && this.preview?.episode.id !== candidate.id) {
+      const covariance = { ...candidate.dispersion }
+      targetCovariance(covariance, candidate, this.config)
+      this.preview = { episode: candidate, center: { ...candidate.centroid }, covariance, opacity: 0 }
+    }
   }
 
   update(episode: AttentionEpisode, t: number) {
@@ -84,6 +108,7 @@ export class FieldDynamics {
       field.diffusionTime = this.config.diffusionTime
       Object.assign(field.retirementCovariance, field.covariance)
       this.active = null
+      this.dimmed = false
     } else if (episode.phase === 'active') {
       if (!this.active) {
         if (this.fields.length >= limit) {
@@ -94,13 +119,16 @@ export class FieldDynamics {
         }
         const variance = clamp(this.config.initialExtent, this.config.minExtent,
           Math.max(this.config.minExtent, this.config.maxExtent)) ** 2
-        const covariance = { xx: variance, xy: 0, yy: variance }
+        const preview = this.preview?.episode.id === episode.id ? this.preview : null
+        const covariance = preview?.covariance ?? { xx: variance, xy: 0, yy: variance }
         this.active = {
-          episode, center: { ...episode.centroid }, covariance, opacity: 0, target: { ...covariance },
+          episode, center: preview?.center ?? { ...episode.centroid }, covariance,
+          opacity: preview?.opacity ?? 0, target: { ...covariance },
           targetCenter: { ...episode.centroid },
           retirementTime: 0, retirementOpacity: 0, retirementCovariance: { ...covariance },
           dissipation: 0, diffusion: 0, diffusionTime: 0,
         }
+        if (preview) this.preview = null
         this.fields.push(this.active)
       }
       Object.assign(this.active.targetCenter, episode.centroid)
@@ -113,6 +141,17 @@ export class FieldDynamics {
     if (dt < 0) return
     this.time = t
     const cfg = this.config
+    if (this.preview) {
+      const preview = this.preview
+      if (this.previewSupported) {
+        preview.center.x = approach(preview.center.x, preview.episode.centroid.x, dt, 90)
+        preview.center.y = approach(preview.center.y, preview.episode.centroid.y, dt, 90)
+        preview.opacity = approach(preview.opacity, cfg.maxOpacity * previewOpacity, dt, 90)
+      } else {
+        preview.opacity = approach(preview.opacity, 0, dt, 75)
+        if (preview.opacity < negligible) this.preview = null
+      }
+    }
     for (let i = this.fields.length - 1; i >= 0; i--) {
       const field = this.fields[i]
       const cov = field.covariance
@@ -123,7 +162,8 @@ export class FieldDynamics {
         cov.xx = approach(cov.xx, field.target.xx, dt, cfg.covariance)
         cov.xy = approach(cov.xy, field.target.xy, dt, cfg.covariance)
         cov.yy = approach(cov.yy, field.target.yy, dt, cfg.covariance)
-        field.opacity = approach(field.opacity, cfg.maxOpacity, dt, cfg.emergence)
+        field.opacity = approach(field.opacity, cfg.maxOpacity * (this.dimmed ? .55 : 1), dt,
+          this.dimmed ? 100 : cfg.emergence)
       } else {
         const age = t - field.retirementTime
         field.opacity = field.retirementOpacity * Math.exp(-age / field.dissipation)
