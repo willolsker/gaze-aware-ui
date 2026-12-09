@@ -59,11 +59,11 @@ test('the worker bridge runs local inference and posts measurement fields withou
  }
  const self:any={fetch:async()=>{},postMessage:(m:Record<string,unknown>)=>sent.push(m)}
  vm.runInNewContext(readFileSync(new URL('../attention/adapters/tracker.worker.js',import.meta.url),'utf8'),
-   {self,URL,importScripts:()=>{self.module.exports={WebEyeTrack:Tracker}}})
+   {self,URL,performance,importScripts:()=>{self.module.exports={WebEyeTrack:Tracker}}})
  await self.onmessage({data:{type:'init',base:'https://example.org/',local:true}})
  await self.onmessage({data:{type:'frame',t:400,image:{}}})
  assert.equal(sent[0].type,'ready');assert.equal(sent[1].t,400)
- assert.deepEqual(Object.keys(sent[1]).sort(),['eye','face','head','position','processing','t','type'])
+ assert.deepEqual(Object.keys(sent[1]).sort(),['eye','face','head','inferenceFinishedAt','inferenceStartedAt','position','processing','t','type'])
 })
 
 test('calibration tap preserves raw coordinates, eye state and capture timing before live filtering', async t => {
@@ -85,6 +85,8 @@ test('calibration tap preserves raw coordinates, eye state and capture timing be
   assert.equal(readings[0].mediaTime,1)
   assert.equal(readings[0].received,140)
   assert.equal(readings[0].processing,20)
+  assert.equal(readings[0].sampledAt,100)
+  assert.equal(readings[0].deliveredAt,140)
   hw.video.currentTime += .1
   source.drain(now, assert.fail)
   now += 400

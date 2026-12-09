@@ -16,6 +16,8 @@ export class CameraSource implements InputSource {
   private lastFrame=-1
   private clock=()=>0
   private pending:Observation|null=null
+  private pendingReading:CameraReading|null=null
+  private sampledAt=0
   private history:{t:number;point:Point}[]=[]
   private head:number[]=[]
   private callbacks:Callbacks
@@ -69,9 +71,13 @@ export class CameraSource implements InputSource {
         const motion=h.length===3 && this.head.length===3?clamp(Math.hypot(...h.map((v,i)=>v-this.head[i]))*9):0
         this.head=h
         const r=normalizeCamera(data,this.transform,.83,motion,latency)
-        this.onReading?.({...r, point:data.position?.length===2 && data.position.every(Number.isFinite)
+        const workerClockOffset = now - performance.now() - performance.timeOrigin
+        this.pendingReading = this.onReading ? {...r, point:data.position?.length===2 && data.position.every(Number.isFinite)
           ? {x:data.position[0]+.5,y:data.position[1]+.5}:null,
-          face:data.face, trackerEye:data.eye, received:now, mediaTime:this.lastFrame, processing:data.processing, head:[...h]})
+          face:data.face, trackerEye:data.eye, received:now, mediaTime:this.lastFrame, processing:data.processing, head:[...h], sampledAt:this.sampledAt,
+          inferenceStartedAt:Number.isFinite(data.inferenceStartedAt) ? data.inferenceStartedAt + workerClockOffset : undefined,
+          inferenceFinishedAt:Number.isFinite(data.inferenceFinishedAt) ? data.inferenceFinishedAt + workerClockOffset : undefined} : null
+        if(this.pendingReading)this.onReading?.(this.pendingReading)
         // Very late frames provide neither current attention nor calibration evidence.
         if(latency>this.allowedLateness){r.eye='lost';r.point=null;r.t=now}
         if(r.point && data.position){
@@ -93,10 +99,15 @@ export class CameraSource implements InputSource {
     return deviations[Math.floor(deviations.length*.75)]<.075 ? center : null
   }
   drain(t:number,emit:(s:Observation)=>void){
-    if(this.pending){emit(this.pending);this.pending=null}
+    if(this.pending){
+      if(this.pendingReading)this.pendingReading.deliveredAt=t
+      this.pendingReading=null
+      emit(this.pending);this.pending=null
+    }
     const ctx=this.context,v=this.video
     if(this.busy || !ctx || !v || !this.worker || v.readyState<2 || v.currentTime===this.lastFrame)return
     this.lastFrame=v.currentTime;this.busy=true
+    this.sampledAt=Math.max(t,this.clock())
     ctx.drawImage(v,0,0,ctx.canvas.width,ctx.canvas.height)
     const image=ctx.getImageData(0,0,ctx.canvas.width,ctx.canvas.height)
     this.worker.postMessage({type:'frame',t,image},[image.data.buffer])
@@ -107,6 +118,6 @@ export class CameraSource implements InputSource {
     this.worker?.terminate();this.worker=null
     this.stream?.getTracks().forEach(track=>track.stop());this.stream=null
     if(this.video){this.video.pause();this.video.srcObject=null}
-    this.video=null;this.context=null;this.history=[];this.pending=null
+    this.video=null;this.context=null;this.history=[];this.pending=null;this.pendingReading=null
   }
 }

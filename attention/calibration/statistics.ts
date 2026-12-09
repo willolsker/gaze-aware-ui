@@ -2,7 +2,7 @@ import { clamp, distance } from '../engine.ts'
 import { transformPoint, type Transform } from '../adapters/calibration.ts'
 import { cellIndex } from './profile.ts'
 import { median, usable, type Pair } from './alignment.ts'
-import type { CalibrationSession } from './session.ts'
+import { captureTime, type CalibrationSession } from './session.ts'
 
 export function characterize(rows: Pair[], m: Transform, s: CalibrationSession) {
   const aspect = s.width / s.height
@@ -23,7 +23,7 @@ export function characterize(rows: Pair[], m: Transform, s: CalibrationSession) 
     let prev
     for (const [i, p] of points.entries()) {
       const scale = Math.min(1, cap / Math.max(1e-8, distance(p, center, aspect)))
-      const x = (p.x - center.x) * aspect * scale, y = (p.y - center.y) * scale, t = group[i].observation.t
+      const x = (p.x - center.x) * aspect * scale, y = (p.y - center.y) * scale, t = captureTime(group[i].observation)
       residuals.push({ x, y, cell: cellIndex(f.x, f.y), visit: f.segment })
       if (prev && t - prev.t > 0 && t - prev.t < 150) {
         cross += x * prev.x + y * prev.y; power += (x * x + y * y + prev.x ** 2 + prev.y ** 2) / 2

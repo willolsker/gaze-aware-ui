@@ -26,9 +26,11 @@ self.onmessage = async ({data}) => {
       await tracker.initialize()
       self.postMessage({type:'ready'})
     }else if(data.type==='frame'){
+      const inferenceStartedAt=performance.timeOrigin+performance.now()
       const r=await tracker.step(data.image,data.t/1000)
       self.postMessage({type:'result',t:data.t,face:!!r.facialLandmarks?.length,eye:r.gazeState,
-        position:r.normPog,head:r.headVector,processing:r.durations?.total})
+        position:r.normPog,head:r.headVector,processing:r.durations?.total,
+        inferenceStartedAt,inferenceFinishedAt:performance.timeOrigin+performance.now()})
     }
   }catch(e){self.postMessage({type:'error',message:e instanceof Error?e.message:String(e)})}
 }

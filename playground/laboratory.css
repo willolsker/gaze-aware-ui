@@ -118,7 +118,9 @@ kbd { border: 1px solid #d7dfd6; border-radius: 3px; padding: 0 4px; margin-righ
   border-radius: 50%;
   display: grid;
   place-items: center;
-  background: radial-gradient(circle, currentColor -120%, transparent 69%);
-  background: radial-gradient(circle, color-mix(in srgb, currentColor 38%, transparent), color-mix(in srgb, currentColor 19%, transparent) 23%, color-mix(in srgb, currentColor 4%, transparent) 49%, transparent 70%);
+  transform: translate(-50%, -50%);
 }
-.cal-form i { width: 5.2px; height: 5.2px; border-radius: 50%; background: currentColor }
+.cal-halo, .cal-halo span { position: absolute; inset: 0 }
+.cal-halo span:first-child { clip-path: inset(0 0 0 50%) }
+.cal-halo span:last-child { clip-path: inset(0 50% 0 0) }
+.cal-form i { position: relative; width: 5.2px; height: 5.2px; border-radius: 50%; background: currentColor }

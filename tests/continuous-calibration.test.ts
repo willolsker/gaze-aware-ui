@@ -1,12 +1,15 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { identity, transformPoint } from '../attention/adapters/calibration.ts'
-import { stimulusAt, durationMs } from '../attention/calibration/score.ts'
-import { frameAt } from '../attention/calibration/alignment.ts'
+import { stimulusAt, durationMs, conditions, continuousDurationMs, continuousStimulusAt, haloStops } from '../attention/calibration/score.ts'
+import { align, error, frameAt, heldFrame, median } from '../attention/calibration/alignment.ts'
 import { fitSession } from '../attention/calibration/fit.ts'
 import { validNoise } from '../attention/calibration/profile.ts'
-import { EpisodeInference } from '../attention/episodes.ts'
-import type { CalibrationSession } from '../attention/calibration/session.ts'
+import { EpisodeInference, episodeDefaults } from '../attention/episodes.ts'
+import { captureTime, isSession, recordFrame, type CalibrationSession } from '../attention/calibration/session.ts'
+import { replayCalibration } from '../attention/calibration/replay.ts'
+import { fieldDefaults } from '../attention/field-dynamics.ts'
+import { defaults } from '../attention/engine.ts'
 
 function recording() {
   const s: CalibrationSession = {
@@ -112,4 +115,160 @@ test('uneven capture gaps, a lost interval and a different delay still align to 
   const p = fitSession(s)
   assert.equal(p.accepted, true)
   assert.ok(Math.abs(p.lagMs - 260) <= 20)
+})
+
+const sampleScore = (t: number, condition = conditions.directional) => continuousStimulusAt(t, condition, 1.6)
+test('continuous score has C² joins, exact rests and distinct repeated visits', () => {
+  const refs = new Set<number>()
+  let last = sampleScore(0)
+  for (let t = 1; t <= continuousDurationMs; t++) {
+    const f = sampleScore(t)
+    assert.ok(Math.hypot(f.x - last.x, f.y - last.y) < .002)
+    if (f.segment !== last.segment) {
+      const before = sampleScore(t - .001)
+      assert.ok(Math.hypot(f.vx - before.vx, f.vy - before.vy) < 1e-11)
+      assert.ok(Math.hypot(f.ax - before.ax, f.ay - before.ay) < 1e-11)
+    }
+    assert.equal(f.opacity, 1)
+    if (f.context === 'rest') {
+      assert.equal(Math.hypot(f.vx, f.vy, f.ax, f.ay), 0)
+      if (f.segment === last.segment) assert.deepEqual([f.x, f.y], [last.x, last.y])
+      if (f.site === 0) refs.add(f.segment)
+    }
+    last = f
+  }
+  assert.equal(refs.size, 3)
+  assert.equal(last.age, 9000)
+})
+
+test('pursuit passes and slower condition have the same geometry and scaled derivatives', () => {
+  const starts: Record<string, number> = {}
+  for (let t = 0; t < continuousDurationMs; t += 25) {
+    const f = sampleScore(t)
+    if (f.pass) starts[f.pass] = t - f.age
+  }
+  for (let t = 0; t < 4200; t += 20) {
+    const slow = sampleScore(starts.slow + t), fast = sampleScore(starts.fast + t / 2)
+    assert.deepEqual([slow.x, slow.y], [fast.x, fast.y])
+    assert.equal(slow.vx * 2, fast.vx)
+    assert.equal(slow.ay * 4, fast.ay)
+  }
+  for (let t = 0; t < continuousDurationMs; t += 83) {
+    const original = sampleScore(t), slower = sampleScore(t * conditions.slower.timeScale, conditions.slower)
+    assert.equal(original.segment, slower.segment)
+    assert.ok(Math.hypot(original.x - slower.x, original.y - slower.y) < 1e-12)
+  }
+})
+
+test('the centered Gaussian decreases along every ray and the cue can be switched off', () => {
+  for (let i = 1; i < haloStops.length; i++) assert.ok(haloStops[i] < haloStops[i - 1])
+  for (let t = 0; t < continuousDurationMs; t += 19) {
+    const { field, ...score } = sampleScore(t)
+    const { field: isotropic, ...control } = sampleScore(t, conditions.isotropic)
+    assert.deepEqual(score, control)
+    assert.equal(isotropic.forward, 1)
+    assert.equal(isotropic.backward, 1)
+    assert.ok(field.forward >= field.backward && field.backward >= 1)
+    for (const sign of [-1, 1]) {
+      const sx = sign > 0 ? field.forward : field.backward
+      const radius = (r: number) => Math.hypot(sign * r / sx, r * .4)
+      assert.ok(radius(.02) > radius(0) && radius(.5) > radius(.02))
+    }
+  }
+  assert.equal(sampleScore(1000).field.forward, 1)
+  assert.ok(sampleScore(2400).field.forward > 1)
+  const symmetry = sampleScore(3300, { ...conditions.directional, asymmetry: 0 }).field
+  assert.equal(symmetry.forward, symmetry.backward)
+  assert.ok(symmetry.forward > 1)
+  assert.equal(sampleScore(3300, { ...conditions.directional, lookaheadMs: 0 }).field.forward, 1)
+})
+
+function continuousRecording(lag = 140) {
+  const s: Extract<CalibrationSession, { version: 2 }> = {
+    version: 2, score: 'fieldwork-2', width: 1280, height: 800, started: 'synthetic', prior: identity,
+    pixelRatio: 1, origin: 0, frames: [], observations: [], ticks: [], condition: conditions.directional,
+    appearance: { background: '#647873', ink: '#f7fcf8' },
+    replay: { engine: defaults, episode: episodeDefaults, field: fieldDefaults, allowedLateness: 350, priorNoise: null }
+  }
+  for (let t = 0; t <= continuousDurationMs + 350; t += 16) {
+    if (t % 816 < 80 && t !== 0) continue
+    s.ticks.push(t)
+    if (t <= continuousDurationMs) recordFrame(s, sampleScore(t), t, t + 1)
+  }
+  for (let t = 225; t < continuousDurationMs - 400; t += 40) {
+    const f = frameAt(s.frames, t + 3 - lag)
+    if (!f || t % 3600 < 200) continue
+    const head = [.05 * Math.sin(t / 330), .02 * Math.cos(t / 890), 1]
+    s.observations.push({
+      t, sampledAt: t + 3, eye: t % 2100 < 100 ? 'blink' : 'open',
+      point: { x: f.x * .73 + .08 * f.y + .09 + head[0] * .07, y: .84 * f.y - .04 * f.x + .12 },
+      head, headMotion: .02, received: t + 49, deliveredAt: s.ticks.find(x => x >= t + 49),
+      inferenceStartedAt: t + 7, inferenceFinishedAt: t + 44, quality: .83, mediaTime: t / 1000,
+    })
+  }
+  return s
+}
+
+test('V2 export round trips fit, fixed capture associations and downstream replay', () => {
+  const s = continuousRecording()
+  const restored = JSON.parse(JSON.stringify(s))
+  assert.ok(isSession(restored))
+  const p = fitSession(s)
+  assert.equal(p.accepted, true, JSON.stringify(p.issues))
+  assert.ok(Math.abs(p.lagMs - 140) <= 20)
+  const validation = align(s, p.lagMs).filter(row => row.test)
+  const errorFor = (map: typeof identity) => median(validation.map(row => error(row, map, s.width / s.height) * s.height))
+  assert.equal(p.validation.count, validation.length)
+  assert.equal(p.validation.rawMedianPx, errorFor(identity))
+  assert.equal(p.validation.priorMedianPx, errorFor(s.prior))
+  assert.equal(p.validation.baselineMedianPx, errorFor(p.stationaryTransform!))
+  assert.equal(p.validation.medianPx, errorFor(p.transform))
+  assert.ok(p.validation.rawMedianPx! > 50 && p.validation.medianPx! < 10)
+  assert.equal(p.transitions, null)
+  assert.equal(p.diagnostics.spatial.visits.filter(v => v.site === 0).length, 3)
+  assert.ok(p.repeatabilityPx !== null && p.repeatabilityPx < 15)
+  assert.ok(p.diagnostics.spatial.fixation!.windows.length >= 8)
+  assert.ok(p.diagnostics.spatial.fixationPose!.calibrated[0].rX! > .9)
+  assert.equal(p.diagnostics.pursuit!.length, 2)
+  for (const pass of p.diagnostics.pursuit!) {
+    assert.ok(pass.samples > 20)
+    assert.ok(Math.abs(pass.lowestMedianErrorLagMs! - 140) <= 20)
+  }
+  assert.equal(p.diagnostics.recording.medianSampleToResultMs, 46)
+  assert.equal(p.diagnostics.recording.medianInferenceWallMs, 37)
+  assert.deepEqual(fitSession(restored), p)
+  const replay = [...replayCalibration(s, p.transform, p)]
+  assert.ok(JSON.stringify([...replayCalibration(restored, p.transform, p)]) === JSON.stringify(replay))
+  const first = s.observations[0]
+  assert.equal(replay.find(row => row.observationT !== null)?.t, first.deliveredAt)
+  assert.ok(replay.some(row => row.filtered && row.corrected && row.filtered.x !== row.corrected.x))
+  assert.ok(p.episodeValidation.calibrated.timeline.some(e => e.phase === 'retired'))
+})
+test('negative apparent lag is allowed for pursuit diagnostics and missing evidence stays unavailable', () => {
+  const s = continuousRecording(-120)
+  const p = fitSession(s)
+  assert.ok(p.diagnostics.pursuit!.every(pass => pass.lowestMedianErrorLagMs! < 0))
+  s.observations = []
+  const missing = fitSession(s)
+  assert.equal(missing.accepted, false)
+  assert.equal(missing.transitions, null)
+  assert.equal(missing.validation.rawMedianPx, null)
+  assert.ok(missing.diagnostics.pursuit!.every(pass => pass.lowestMedianErrorLagMs === null))
+  assert.ok(missing.diagnostics.spatial.visits.every(v => v.calibrated === null))
+  assert.equal(missing.episodeValidation.calibrated.trackerSupportedMissedVisits, 0)
+})
+
+test('V2 whole-visit and pursuit holdouts cannot change trained spatial or timing parameters', () => {
+  const s = continuousRecording()
+  const before = fitSession(s)
+  for (const o of s.observations) {
+    const f = frameAt(s.frames, captureTime(o))
+    if (f && heldFrame(f)) o.point = { x: 1.2, y: -.3 }
+  }
+  const after = fitSession(s)
+  assert.deepEqual(after.transform, before.transform)
+  assert.deepEqual(after.stationaryTransform, before.stationaryTransform)
+  assert.deepEqual(after.global, before.global)
+  assert.equal(after.lagMs, before.lagMs)
+  assert.ok(after.validation.p90Px! > before.validation.p90Px! + 100)
 })

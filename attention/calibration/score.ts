@@ -53,3 +53,130 @@ export function stimulusAt(time: number): Stimulus {
     core: 2.6 + (p.context === 'rest' ? .38 * Math.sin(age / 260) * Math.min(1, age / 180, (length - age) / 180) : 0)
   }
 }
+
+// V1 above remains available for legacy fixtures. V2 recordings retain the actual submitted frames.
+export interface CalibrationCondition {
+  timeScale: number
+  lookaheadMs: number
+  strength: number
+  elongation: number
+  asymmetry: number
+}
+
+export const conditions = {
+  directional: { timeScale: 1, lookaheadMs: 340, strength: .65, elongation: .32, asymmetry: .25 },
+  isotropic: { timeScale: 1, lookaheadMs: 340, strength: 0, elongation: .32, asymmetry: .25 },
+  slower: { timeScale: 1.35, lookaheadMs: 340, strength: .65, elongation: .32, asymmetry: .25 },
+} satisfies Record<string, CalibrationCondition>
+
+export function validCondition(c: CalibrationCondition | undefined) {
+  return !!c && [c.timeScale, c.lookaheadMs, c.strength, c.elongation, c.asymmetry].every(Number.isFinite) &&
+    c.timeScale >= 1 && c.timeScale <= 2 && c.lookaheadMs >= 0 && c.lookaheadMs <= 600 &&
+    [c.strength, c.elongation, c.asymmetry].every(v => v >= 0 && v <= 1)
+}
+
+interface Segment extends Phrase {
+  id: number
+  heldOut: boolean
+  trajectory: string | null
+  pass: string | null
+  extended: boolean
+}
+const continuous: Segment[] = []
+function append(to: number, length: number, context: 'rest' | 'pursuit', options: Partial<Pick<Segment,
+  'bx' | 'by' | 'heldOut' | 'trajectory' | 'pass' | 'extended'>> = {}) {
+  const previous = continuous.at(-1)
+  const start = previous?.end ?? 0
+  continuous.push({
+    id: continuous.length, from: previous?.to ?? to, to, context, start, end: start + length,
+    bx: 0, by: 0, heldOut: false, trajectory: null, pass: null, extended: false, ...options
+  })
+}
+const hold = (to: number, heldOut = false, length = 2500) => append(to, length, 'rest', { heldOut, extended: length === 9000 })
+const move = (to: number, length: number, bx: number, by: number, heldOut = false) =>
+  append(to, length, 'pursuit', { bx, by, heldOut })
+const repeat = (length: number, pass: string) =>
+  append(2, length, 'pursuit', { bx: .06, by: -.16, heldOut: true, trajectory: 'diagonal-bow', pass })
+
+hold(0)
+move(1, 2350, .045, -.04)
+hold(1)
+repeat(4200, 'slow')
+hold(2, true)
+move(0, 2600, .05, -.035)
+hold(0, true)
+move(3, 2250, -.015, -.055)
+hold(3)
+move(4, 3900, .035, .095)
+hold(4)
+move(1, 2850, -.06, .012, true)
+hold(1, true)
+repeat(2100, 'fast')
+hold(2)
+move(5, 3150, .065, -.01)
+hold(5)
+move(6, 3350, .11, .005)
+hold(6)
+move(0, 2450, -.075, -.015)
+hold(0, true, 9000)
+
+export const continuousDurationMs = continuous.at(-1)!.end
+
+export interface DirectionalField {
+  dx: number
+  dy: number
+  angle: number
+  forward: number
+  backward: number
+}
+export interface ContinuousStimulus extends Stimulus {
+  ax: number
+  ay: number
+  heldOut: boolean
+  site: number | null
+  trajectory: string | null
+  pass: string | null
+  extended: boolean
+  field: DirectionalField
+}
+
+function geometry(time: number, timeScale: number) {
+  const t = Math.min(continuousDurationMs, Math.max(0, time / timeScale))
+  const p = continuous.find(p => t < p.end) ?? continuous.at(-1)!
+  const age = (t - p.start) * timeScale, length = (p.end - p.start) * timeScale
+  const u = age / length
+  const [x0, y0] = sites[p.from], [x1, y1] = sites[p.to]
+  if (p.context === 'rest') return { p, age, length, x: x0, y: y0, vx: 0, vy: 0, ax: 0, ay: 0 }
+  // Quintic easing has zero velocity and acceleration at both endpoints.
+  const s = u ** 3 * (10 + u * (-15 + 6 * u)), ds = 30 * (u * (1 - u)) ** 2 / length
+  const dds = 60 * u * (1 - u) * (1 - 2 * u) / length ** 2
+  const bow = 4 * s * (1 - s), dx = x1 - x0 + 4 * p.bx * (1 - 2 * s), dy = y1 - y0 + 4 * p.by * (1 - 2 * s)
+  return {
+    p, age, length, x: x0 + (x1 - x0) * s + p.bx * bow, y: y0 + (y1 - y0) * s + p.by * bow,
+    vx: dx * ds, vy: dy * ds, ax: dx * dds - 8 * p.bx * ds ** 2, ay: dy * dds - 8 * p.by * ds ** 2
+  }
+}
+
+export function continuousStimulusAt(time: number, condition: CalibrationCondition, aspect: number): ContinuousStimulus {
+  const { p, age, length, x, y, vx, vy, ax, ay } = geometry(time, condition.timeScale)
+  const future = geometry(time + condition.lookaheadMs, condition.timeScale)
+  const dx = (future.x - x) * aspect, dy = future.y - y
+  const displacement = Math.hypot(dx, dy)
+  // At a direction reversal through zero displacement the shape becomes isotropic, so angle is immaterial.
+  const bias = condition.strength * -Math.expm1(-displacement / .065)
+  const along = 1 + bias * condition.elongation
+  return {
+    x, y, vx, vy, ax, ay, segment: p.id, context: p.context, age, opacity: 1, scale: 1,
+    core: 2.6 + (p.context === 'rest' ? .28 * Math.sin(age / 360) * smooth(Math.min(1, age / 240, (length - age) / 240)) : 0),
+    heldOut: p.heldOut, site: p.context === 'rest' ? p.to : null, trajectory: p.trajectory, pass: p.pass,
+    extended: p.extended,
+    field: { dx, dy, angle: displacement && bias ? Math.atan2(dy, dx) : 0,
+      forward: along * (1 + bias * condition.asymmetry), backward: along }
+  }
+}
+
+/** Stops shared by the rendered halo and deterministic luminance checks. */
+export const haloStops = Array.from({ length: 17 }, (_, i) => {
+  const r = i / 16, edge = Math.exp(-.5 * 3 ** 2)
+  return .38 * (Math.exp(-.5 * (3 * r) ** 2) - edge) / (1 - edge)
+})

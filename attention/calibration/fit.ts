@@ -4,7 +4,8 @@ import { clamp } from '../engine.ts'
 import { align, error, median, motionScore, type Pair } from './alignment.ts'
 import { characterize, transitions } from './statistics.ts'
 import { cellIndex, validNoise, type CalibrationProfile } from './profile.ts'
-import type { CalibrationSession } from './session.ts'
+import { captureTime, type CalibrationSession } from './session.ts'
+import { pursuitDiagnostics, recordingDiagnostics, spatialDiagnostics } from './diagnostics.ts'
 
 function stationaryBaseline(rows: Pair[]) {
   const visits = Map.groupBy(rows.filter(p => !p.test && p.frame.context === 'rest'), p => p.frame.segment)
@@ -17,7 +18,7 @@ function reweight(rows: Pair[], m: Transform, aspect: number) {
   let previous: Pair | undefined
   return rows.map(p => {
     let motion = 1
-    if (previous && previous.frame.segment === p.frame.segment && p.observation.t - previous.observation.t < 160) {
+    if (previous && previous.frame.segment === p.frame.segment && captureTime(p.observation) - captureTime(previous.observation) < 160) {
       const a = transformPoint(previous.measured, m), b = transformPoint(p.measured, m)
       const dx = b.x - a.x - (p.target.x - previous.target.x), dy = b.y - a.y - (p.target.y - previous.target.y)
       motion = 1 / (1 + (Math.hypot(dx * aspect, dy) / scale) ** 2)
@@ -57,7 +58,12 @@ export function fitSession(session: CalibrationSession): CalibrationProfile {
   const validation = {
     count: test.length, medianPx: test.length ? median(errors) : null,
     p90Px: test.length ? errors[Math.floor(test.length * .9)] : null,
-    baselineMedianPx: baseline && test.length ? median(test.map(p => error(p, baseline, aspect) * session.height)) : null
+    baselineMedianPx: baseline && test.length ? median(test.map(p => error(p, baseline, aspect) * session.height)) : null,
+    rawMedianPx: test.length ? median(test.map(p => error(p, identity, aspect) * session.height)) : null,
+    priorMedianPx: test.length ? median(test.map(p => error(p, session.prior, aspect) * session.height)) : null,
+    visitsAndSegments: [...Map.groupBy(test, p => p.frame.segment)].map(([segment, list]) => ({
+      segment, context: list[0].frame.context, count: list.length
+    }))
   }
   const issues: string[] = []
   if (!fitted || Math.abs(m[0] * m[4] - m[1] * m[3]) <= .015) issues.push('Degenerate spatial fit')
@@ -67,9 +73,23 @@ export function fitSession(session: CalibrationSession): CalibrationProfile {
   if (correlation <= .30) issues.push('Weak pursuit correspondence')
   if (validation.medianPx === null || validation.medianPx >= .085 * session.height ||
     validation.p90Px === null || validation.p90Px >= .19 * session.height) issues.push('High or unavailable held-out error')
+  const spatial = spatialDiagnostics(session, rows, m)
+  const repeatShifts = spatial.targets.flatMap(target => target.repeated.flatMap(repeat => {
+    const shift = repeat.calibratedShiftPx
+    return shift ? [Math.hypot(shift.x, shift.y)] : []
+  }))
+  const repeatabilityPx = session.version === 1 ? stats.repeatabilityPx : repeatShifts.length ? median(repeatShifts) : null
   return {
     version: 1, started: session.started, width: session.width, height: session.height, issues, accepted: issues.length === 0, transform: m,
-    episodeValidation: { baseline: baseline ? evaluateEpisodes(session, baseline, null) : null, calibrated: evaluateEpisodes(session, m, stats) },
-    lagMs: best.lag, motionCorrelation: correlation, coverage, validation, ...stats, transitions: transitions(session, m)
+    episodeValidation: {
+      baseline: baseline ? evaluateEpisodes(session, baseline, null) : null,
+      prior: evaluateEpisodes(session, session.prior, session.version === 2 ? session.replay.priorNoise : null),
+      calibratedGeneric: evaluateEpisodes(session, m, null),
+      calibrated: evaluateEpisodes(session, m, stats)
+    },
+    stationaryTransform: baseline,
+    diagnostics: { recording: recordingDiagnostics(session), spatial,
+      pursuit: session.version === 2 ? pursuitDiagnostics(session, m) : null },
+    lagMs: best.lag, motionCorrelation: correlation, coverage, validation, ...stats, repeatabilityPx, transitions: session.version === 1 ? transitions(session, m) : null
   }
 }

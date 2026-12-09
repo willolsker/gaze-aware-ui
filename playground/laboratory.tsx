@@ -445,8 +445,8 @@ function Laboratory() {
           </>}/>
       </section>}
     </div>}
-    {procedure && camera.current && <ContinuousCalibration camera={camera.current} clock={runtime.clock}
-      color={config.appearance.color} background={config.appearance.background} finish={completeCalibration} cancel={cancelCalibration}/>}
+    {procedure && camera.current && <ContinuousCalibration camera={camera.current} runtime={runtime}
+      color={config.appearance.color} finish={completeCalibration} cancel={cancelCalibration}/>}
   </div>
 }
 

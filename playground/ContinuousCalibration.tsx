@@ -1,67 +1,104 @@
 import { useEffect, useRef } from 'react'
 import type { CameraSource } from '../attention/adapters/camera'
-import { stimulusAt, durationMs } from '../attention/calibration/score'
-import { recordFrame, type CalibrationSession } from '../attention/calibration/session'
+import type { AttentionRuntime } from '../attention/runtime'
+import { conditions, continuousStimulusAt, continuousDurationMs, haloStops } from '../attention/calibration/score'
+import { captureTime, recordFrame, type CalibrationSession, type ReplaySettings } from '../attention/calibration/session'
 import { fitSession } from '../attention/calibration/fit'
 import type { CalibrationProfile } from '../attention/calibration/profile'
 
 interface Props {
   camera: CameraSource
-  clock: () => number
-  background: string
+  runtime: AttentionRuntime
   color: string
   finish: (s: CalibrationSession, p: CalibrationProfile) => void
   cancel: () => void
 }
+
+const halo = 'radial-gradient(circle closest-side, ' +
+  haloStops.map((alpha, i) => `color-mix(in srgb, currentColor ${alpha * 100}%, transparent) ${i * 100 / 16}%`).join(', ') + ')'
+const colorChannels = (hex: string) => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16))
 function luminance(hex: string) {
-  const rgb = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255)
-    .map(v => v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4)
+  const rgb = colorChannels(hex).map(v => v / 255).map(v => v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4)
   return .2126 * rgb[0] + .7152 * rgb[1] + .0722 * rgb[2]
 }
+function palette(color: string) {
+  const background = '#1a1a1a'
+  const ink = (luminance(color) + .05) / (luminance(background) + .05) >= 2.4 &&
+    colorChannels(color).every(v => v >= 0x1a) ? color : '#f7fcf8'
+  return { background, ink }
+}
 
-export function ContinuousCalibration({ camera, clock, color, background, finish, cancel }: Props) {
+export function ContinuousCalibration({ camera, runtime, color, finish, cancel }: Props) {
   const dialog = useRef<HTMLDialogElement>(null), form = useRef<HTMLDivElement>(null), core = useRef<HTMLElement>(null)
+  const field = useRef<HTMLDivElement>(null), forward = useRef<HTMLElement>(null), backward = useRef<HTMLElement>(null)
+  const appearance = palette(color)
   useEffect(() => {
-    const el = dialog.current!
-    el.showModal()
-    const origin = clock()
-    const s: CalibrationSession = {
-      version: 1, score: 'fieldwork-1', started: new Date().toISOString(), origin,
-      width: innerWidth, height: innerHeight, pixelRatio: devicePixelRatio, prior: [...camera.transform], frames: [], observations: []
+    const el = dialog.current!, node = form.current!, dot = core.current!
+    const surround = field.current!, front = forward.current!, back = backward.current!
+    const preset = new URLSearchParams(location.search).get('calibration')
+    const condition = { ...conditions[preset === 'isotropic' || preset === 'slower' ? preset : 'directional'] }
+    const lab = runtime.fields!
+    const prior = lab.inference.noise
+    const replay: ReplaySettings = {
+      engine: { ...runtime.engine.config }, episode: { ...lab.inference.config }, field: { ...lab.dynamics.config },
+      allowedLateness: camera.allowedLateness,
+      priorNoise: prior ? { global: prior.global, cells: prior.cells, support: prior.support, independentMs: prior.independentMs } : null
     }
-    let cutoff = Infinity, drainTimer = 0
-    camera.onReading = o => { if (o.t >= origin && o.t <= cutoff) s.observations.push(o) }
-    let id = 0
+    el.showModal()
+    const origin = runtime.clock()
+    const s: Extract<CalibrationSession, { version: 2 }> = {
+      version: 2, score: 'fieldwork-2', started: new Date().toISOString(), origin,
+      width: innerWidth, height: innerHeight, pixelRatio: devicePixelRatio, prior: [...camera.transform],
+      frames: [], observations: [], ticks: [], condition, replay, appearance: palette(color)
+    }
+    const stop = runtime.subscribe(() => s.ticks.push(runtime.engine.state.t))
+    const duration = continuousDurationMs * condition.timeScale
+    const aspect = s.width / s.height
+    let cutoff = Infinity, drainTimer = 0, id = 0
+    camera.onReading = o => { if (captureTime(o) >= origin && captureTime(o) <= cutoff) s.observations.push(o) }
     function draw() {
-      const scoreTime = clock() - origin, f = stimulusAt(scoreTime)
-      const node = form.current!
+      const scoreTime = runtime.clock() - origin, f = continuousStimulusAt(scoreTime, condition, aspect)
       node.style.left = f.x * 100 + '%'
       node.style.top = f.y * 100 + '%'
-      node.style.opacity = String(f.opacity)
-      node.style.transform = 'translate(-50%, -50%) scale(' + f.scale + ')'
-      core.current!.style.transform = 'scale(' + f.core / 2.6 + ')'
-      recordFrame(s, f, scoreTime, clock())
-      if (scoreTime < durationMs) id = requestAnimationFrame(draw)
+      dot.style.transform = 'scale(' + f.core / 2.6 + ')'
+      if (condition.strength) {
+        surround.style.transform = 'rotate(' + f.field.angle + 'rad)'
+        front.style.transform = 'scaleX(' + f.field.forward + ')'
+        back.style.transform = 'scaleX(' + f.field.backward + ')'
+      }
+      const t = runtime.clock()
+      recordFrame(s, f, scoreTime, t)
+      if (scoreTime < duration) id = requestAnimationFrame(draw)
       else {
-        cutoff = clock()
-        drainTimer = window.setTimeout(() => { camera.onReading = null; finish(s, fitSession(s)) }, camera.allowedLateness)
+        cutoff = t
+        // Leave the final fixation visible while in-flight results drain.
+        drainTimer = window.setTimeout(() => {
+          stop()
+          camera.onReading = null
+          finish(s, fitSession(s))
+        }, camera.allowedLateness)
       }
     }
     const visibility = () => { if (document.hidden) cancel() }
     document.addEventListener('visibilitychange', visibility)
     draw()
     return () => {
+      stop()
       document.removeEventListener('visibilitychange', visibility)
       clearTimeout(drainTimer)
       cancelAnimationFrame(id)
       camera.onReading = null
       el.close()
     }
-  }, [camera, clock, finish, cancel])
-  const paper = luminance(background), ink = luminance(color)
-  const contrast = (Math.max(paper, ink) + .05) / (Math.min(paper, ink) + .05)
-  const centerColor = contrast >= 3 ? color : paper > .18 ? '#22362f' : '#e1eae4'
-  return <dialog ref={dialog} className="calibration continuous" style={{ background, color: centerColor }} aria-label="Follow the moving light with your eyes" onCancel={cancel}>
-    <div ref={form} className="cal-form"><i ref={core} /></div>
+  }, [camera, runtime, color, finish, cancel])
+  return <dialog ref={dialog} className="calibration continuous" style={{ background: appearance.background, color: appearance.ink }}
+    aria-label="Follow the moving light with your eyes" onCancel={cancel}>
+    <div ref={form} className="cal-form">
+      <div ref={field} className="cal-halo">
+        <span ref={forward} style={{ background: halo }} />
+        <span ref={backward} style={{ background: halo }} />
+      </div>
+      <i ref={core} />
+    </div>
   </dialog>
 }

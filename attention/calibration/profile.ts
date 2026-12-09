@@ -1,3 +1,4 @@
+import type { pursuitDiagnostics, recordingDiagnostics, spatialDiagnostics } from './diagnostics.ts'
 import type { evaluateEpisodes } from './evaluate.ts'
 import type { Transform } from '../adapters/calibration.ts'
 import type { Covariance2D } from '../episodes.ts'
@@ -18,12 +19,18 @@ export interface CalibrationProfile extends NoiseModel {
   lagMs: number
   motionCorrelation: number
   temporalCorrelation: number
-  validation: { count: number; medianPx: number | null; p90Px: number | null; baselineMedianPx: number | null }
-  episodeValidation: { baseline: ReturnType<typeof evaluateEpisodes> | null; calibrated: ReturnType<typeof evaluateEpisodes> }
+  validation: { count: number; medianPx: number | null; p90Px: number | null; baselineMedianPx: number | null;
+    rawMedianPx: number | null; priorMedianPx: number | null;
+    visitsAndSegments: { segment: number; context: string; count: number }[] }
+  episodeValidation: { baseline: ReturnType<typeof evaluateEpisodes> | null; prior: ReturnType<typeof evaluateEpisodes>;
+    calibratedGeneric: ReturnType<typeof evaluateEpisodes>; calibrated: ReturnType<typeof evaluateEpisodes> }
+  stationaryTransform: Transform | null
+  diagnostics: { recording: ReturnType<typeof recordingDiagnostics>; spatial: ReturnType<typeof spatialDiagnostics>;
+    pursuit: ReturnType<typeof pursuitDiagnostics> | null }
   coverage: number
   settledSamples: number
   repeatabilityPx: number | null
-  transitions: { segment: number; departureMs: number | null; reacquisitionMs: number | null; settledMs: number | null }[]
+  transitions: { segment: number; departureMs: number | null; reacquisitionMs: number | null; settledMs: number | null }[] | null
 }
 export const cellIndex = (x: number, y: number) => Math.min(2, Math.max(0, Math.floor(x * 3))) + 3 * Math.min(2, Math.max(0, Math.floor(y * 3)))
 export function validNoise(n: NoiseModel | undefined): n is NoiseModel {
