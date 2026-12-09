@@ -2,8 +2,10 @@ import {normalizeCamera} from './normalize-camera.ts'
 import { clamp,type Observation,type Point } from '../engine.ts'
 import type {InputSource} from './sources.ts'
 import {identity,type Transform} from './calibration.ts'
+import type { CameraReading } from '../calibration/session.ts'
 interface Callbacks {status:(message:string)=>void; fail:(message:string)=>void; ready:()=>void}
 export class CameraSource implements InputSource {
+  readonly allowedLateness=350
   private worker:Worker|null=null
   private video:HTMLVideoElement|null=null
   private stream:MediaStream|null=null
@@ -17,6 +19,7 @@ export class CameraSource implements InputSource {
   private history:{t:number;point:Point}[]=[]
   private head:number[]=[]
   private callbacks:Callbacks
+  onReading:((reading:CameraReading)=>void)|null=null
   transform:Transform=[...identity]
   constructor(callbacks:Callbacks){this.callbacks=callbacks}
   start(clock:()=>number){this.clock=clock;void this.open().catch(e=>this.fail(e))}
@@ -66,8 +69,11 @@ export class CameraSource implements InputSource {
         const motion=h.length===3 && this.head.length===3?clamp(Math.hypot(...h.map((v,i)=>v-this.head[i]))*9):0
         this.head=h
         const r=normalizeCamera(data,this.transform,.83,motion,latency)
+        this.onReading?.({...r, point:data.position?.length===2 && data.position.every(Number.isFinite)
+          ? {x:data.position[0]+.5,y:data.position[1]+.5}:null,
+          face:data.face, trackerEye:data.eye, received:now, mediaTime:this.lastFrame, processing:data.processing, head:[...h]})
         // Very late frames provide neither current attention nor calibration evidence.
-        if(latency>350){r.eye='lost';r.point=null;r.t=now}
+        if(latency>this.allowedLateness){r.eye='lost';r.point=null;r.t=now}
         if(r.point && data.position){
           this.history.push({t:now,point:{x:data.position[0]+.5,y:data.position[1]+.5}})
           if(this.history.length>32)this.history.shift()
@@ -97,7 +103,7 @@ export class CameraSource implements InputSource {
     this.watchdog(10000,'The tracking worker stopped responding.')
   }
   stop(){
-    this.stopped=true;clearTimeout(this.timer)
+    this.onReading=null;this.stopped=true;clearTimeout(this.timer)
     this.worker?.terminate();this.worker=null
     this.stream?.getTracks().forEach(track=>track.stop());this.stream=null
     if(this.video){this.video.pause();this.video.srcObject=null}

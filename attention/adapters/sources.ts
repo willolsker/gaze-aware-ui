@@ -1,6 +1,7 @@
 import { clamp, type Observation, type Point } from '../engine.ts'
 import type { Rect } from '../spatial.ts'
 export interface InputSource {
+  readonly allowedLateness?: number
   start?(clock: () => number): void
   drain(t: number, emit: (sample: Observation)=>void): void
   stop?(): void

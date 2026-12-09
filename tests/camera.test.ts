@@ -65,3 +65,33 @@ test('the worker bridge runs local inference and posts measurement fields withou
  assert.equal(sent[0].type,'ready');assert.equal(sent[1].t,400)
  assert.deepEqual(Object.keys(sent[1]).sort(),['eye','face','head','position','processing','t','type'])
 })
+
+test('calibration tap preserves raw coordinates, eye state and capture timing before live filtering', async t => {
+  const hw = hardware(t)
+  const source = new CameraSource({status(){},ready(){},fail:assert.fail})
+  const readings: import('../attention/calibration/session.ts').CameraReading[] = []
+  source.transform = [2,0,.12,0,2,.05]
+  source.onReading = reading => readings.push(reading)
+  let now = 100
+  source.start(() => now)
+  await next()
+  hw.send({type:'ready'})
+  source.drain(now, assert.fail)
+  now += 40
+  hw.send({type:'result',t:100,face:true,eye:'open',position:[-.1,.2],head:[0,0,1],processing:20})
+  source.drain(now, sample => assert.deepEqual(sample.point,{x:.92,y:1.45}))
+  assert.deepEqual(readings[0].point,{x:.4,y:.7})
+  assert.deepEqual(readings[0].head,[0,0,1])
+  assert.equal(readings[0].mediaTime,1)
+  assert.equal(readings[0].received,140)
+  assert.equal(readings[0].processing,20)
+  hw.video.currentTime += .1
+  source.drain(now, assert.fail)
+  now += 400
+  hw.send({type:'result',t:140,face:true,eye:'closed',position:null})
+  source.drain(now,sample=>assert.equal(sample.eye,'lost'))
+  assert.equal(readings[1].eye,'blink')
+  assert.equal(readings[1].t,140)
+  source.stop()
+  assert.equal(source.onReading,null)
+})

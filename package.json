@@ -8,6 +8,7 @@
     "build": "tsc --noEmit && vite build && node scripts/portable.mjs",
     "preview": "vite preview",
     "test": "node --experimental-strip-types --test tests/*.test.ts",
+    "calibration:fit": "node --experimental-strip-types scripts/refit.ts",
     "profile": "node --experimental-strip-types scripts/profile.ts",
     "camera:assets": "node scripts/camera-assets.mjs"
   },

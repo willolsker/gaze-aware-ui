@@ -1,5 +1,6 @@
 import { AttentionEngine, type Config, type Observation } from './engine.ts'
 import { emptyRegion, evaluateRegion, type Rect, type RegionState } from './spatial.ts'
+import type { AttentionFields } from './attention-fields.ts'
 import type { InputSource } from './adapters/sources.ts'
 export function viewportRect(el: Element):Rect {
   const r=el.getBoundingClientRect()
@@ -16,6 +17,9 @@ export class AttentionRuntime {
   clip:Observation[]=[]
   paused=false
   cost=0
+  fields:AttentionFields|null=null
+  excludeSample:((sample:Observation)=>boolean)|null=null
+  private recordLast=-Infinity
   private listeners=new Set<()=>void>()
   private source:InputSource|null=null
   private origin=0
@@ -32,12 +36,14 @@ export class AttentionRuntime {
     return ()=>{this.regions.delete(id)}
   }
   clock=()=>this.paused?this.elapsed:performance.now()-this.origin
-  use(source:InputSource|null) {
+  // Replay can rebuild from its prefix on the first frame at a new playhead.
+  use(source:InputSource|null, startAt=0) {
     this.source?.stop?.()
     this.source=source
     this.recording=false
     this.paused=false
-    this.origin=performance.now();this.elapsed=0;this.traceAt=-100;this.trace.length=0
+    this.origin=performance.now()-startAt;this.elapsed=0;this.traceAt=-100;this.trace.length=0
+    this.fields?.reset()
     this.engine=new AttentionEngine(this.engine.config)
     if(this.reference)this.reference=new AttentionEngine({smoothing:.96,persistence:.15})
     this.regions.forEach(r=>Object.assign(r.value,emptyRegion()))
@@ -53,11 +59,15 @@ export class AttentionRuntime {
     this.reference=enabled?new AttentionEngine({smoothing:.96,persistence:.15}):null
   }
   configure(patch:Partial<Config>){Object.assign(this.engine.config,patch)}
-  startRecording(){this.clip=[];this.recordOrigin=this.clock();this.recording=true}
+  startRecording(){this.clip=[];this.recordOrigin=this.clock();this.recordLast=-Infinity;this.recording=true}
   private ingest=(sample:Observation)=>{
-    if(!this.engine.observe(sample))return
-    this.reference?.observe(sample)
-    if(this.recording && sample.t>=this.recordOrigin){
+    const accepted=this.engine.observe(sample)
+    if(accepted)this.reference?.observe(sample)
+    const excluded=this.excludeSample?.(sample)
+    const fieldAccepted=!excluded && this.fields?.observe(sample)
+    if(this.recording && !excluded && !this.fields?.suspended && (accepted || fieldAccepted)
+      && sample.t>=this.recordOrigin && sample.t>this.recordLast){
+      this.recordLast=sample.t
       this.clip.push({...sample,point:sample.point?{...sample.point}:null,t:sample.t-this.recordOrigin})
       if(this.clip.length>=36000)this.recording=false
     }
@@ -68,9 +78,10 @@ export class AttentionRuntime {
     if(this.paused)return
     const start=performance.now(),t=this.clock(),dt=Math.max(0,t-this.elapsed)
     this.elapsed=t
-    this.engine.aspect=innerWidth/innerHeight
+    this.engine.aspect=this.fields && !this.regions.size ? this.fields.aspect : innerWidth/innerHeight
     if(this.reference)this.reference.aspect=this.engine.aspect
     this.source?.drain(t,this.ingest)
+    this.fields?.advance(t,this.source?.allowedLateness)
     const s=this.engine.advance(t)
     this.reference?.advance(t)
     let strongest=0
