@@ -1,0 +1,124 @@
+:root {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  color: #303934;
+  background: #edf0ec;
+  font-synthesis: none;
+}
+* { box-sizing: border-box }
+body { margin: 0; overflow: hidden }
+button, select, input { font: inherit; color: inherit }
+button, select, summary, input[type="checkbox"], input[type="color"] { cursor: pointer }
+button:disabled { opacity: .46; cursor: default }
+:focus-visible { outline: 2px solid #597569; outline-offset: 3px }
+.laboratory {
+  position: fixed;
+  inset: 0;
+}
+.laboratory canvas {
+  width: 100%;
+  height: 100%;
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.lab-menu {
+  position: absolute;
+  top: max(16px, env(safe-area-inset-top));
+  right: max(16px, env(safe-area-inset-right));
+  display: grid;
+  justify-items: end;
+  gap: 8px;
+  max-width: calc(100% - 32px);
+  font-size: 13px;
+}
+.lab-menu button {
+  border: 1px solid #d5dcd4;
+  border-radius: 6px;
+  background: #f5f7f3;
+  padding: 6px 9px;
+}
+.lab-menu button:hover:not(:disabled), .cal-note button:hover { background: #e9eee8 }
+.lab-menu .lab-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  background: #f5f7f3e8;
+  color: #4c5951;
+  padding: 7px 10px;
+}
+.lab-panel {
+  width: min(316px, calc(100vw - 32px));
+  max-height: calc(100dvh - 76px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: #f6f8f5;
+  border: 1px solid #d5dcd4;
+  border-radius: 9px;
+  padding: 11px 12px;
+  box-shadow: 0 8px 28px #33473a12;
+  scrollbar-width: thin;
+}
+.lab-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  min-height: 35px;
+}
+.lab-row select, .lab-row input[type="number"] {
+  max-width: 54%;
+  border: 1px solid #d7dfd6;
+  border-radius: 5px;
+  background: #fbfcfa;
+  padding: 4px 6px;
+  min-height: 27px;
+}
+.lab-row input[type="number"] { width: 66px; text-align: right; font-variant-numeric: tabular-nums }
+.lab-row input[type="color"] { width: 34px; border: 1px solid #d7dfd6; background: transparent; border-radius: 5px }
+.lab-status { color: #59665d; font-size: 12px; line-height: 1.45; margin: 3px 0 7px }
+.lab-status p { margin: 4px 0 }
+.lab-panel details { border-top: 1px solid #dee4dc; padding: 8px 0 }
+.lab-panel details:first-of-type { margin-top: 7px }
+.lab-panel summary { font-weight: 550; }
+.lab-panel details[open] summary { margin-bottom: 6px }
+.lab-check { display: flex; align-items: center; gap: 6px; margin: 6px 0 }
+.lab-check input { accent-color: #61776a }
+.lab-actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 5px 0 }
+.lab-metrics {
+  display: block;
+  white-space: pre-wrap;
+  font: 11px/1.55 ui-monospace, monospace;
+  color: #4e5d51;
+  padding: 8px;
+  margin: 7px 0 1px;
+  background: #eef2ed;
+  border-radius: 5px;
+}
+.lab-shortcut { margin-top: 10px; font-size: 11px; color: #626e65 }
+kbd { border: 1px solid #d7dfd6; border-radius: 3px; padding: 0 4px; margin-right: 3px }
+.calibration {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  border: 0;
+  padding: 0;
+  background: #edf0ec;
+  color: #303934;
+}
+.calibration::backdrop { background: #edf0ec }
+.continuous { overflow: hidden; cursor: none }
+.cal-form {
+  position: absolute;
+  width: clamp(72px, 19vh, 220px);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: radial-gradient(circle, currentColor -120%, transparent 69%);
+  background: radial-gradient(circle, color-mix(in srgb, currentColor 38%, transparent), color-mix(in srgb, currentColor 19%, transparent) 23%, color-mix(in srgb, currentColor 4%, transparent) 49%, transparent 70%);
+}
+.cal-form i { width: 5.2px; height: 5.2px; border-radius: 50%; background: currentColor }
