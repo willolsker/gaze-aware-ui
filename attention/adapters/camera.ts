@@ -4,6 +4,39 @@ import type {InputSource} from './sources.ts'
 import {identity,type Transform} from './calibration.ts'
 import type { CameraReading } from '../calibration/session.ts'
 interface Callbacks {status:(message:string)=>void; fail:(message:string)=>void; ready:()=>void}
+export const webEyeTrackVersion = '0.0.2'
+export interface CameraFrameTrace {
+  adapterTick: number
+  trackerStepTimestamp: number
+  sampledAt: number
+  mediaTime: number
+  videoFrame: number | null
+  result?: {
+    receivedAt: number
+    inferenceStartedAt: number
+    inferenceFinishedAt: number
+    workerClock: { timeOrigin: number; started: number; finished: number }
+    tracker: Record<string, unknown>
+    eyePatchWithheld: boolean
+    deliveredAt?: number
+    correctedAtIntake: Observation
+    calibrationObservation?: number | null
+    late: boolean
+  }
+  error?: { receivedAt: number; message: string }
+}
+interface PresentedVideoFrame extends Omit<VideoFrameCallbackMetadata, 'captureTime'> {
+  callbackAt: number
+  captureTime: number | null
+}
+export interface CameraTrace {
+  bundle: 'local' | 'cdn'
+  frameWidth: number | null
+  frameHeight: number | null
+  videoFrameCallbackSupported: boolean
+  frames: CameraFrameTrace[]
+  videoFrames: PresentedVideoFrame[]
+}
 export class CameraSource implements InputSource {
   readonly allowedLateness=350
   private worker:Worker|null=null
@@ -21,14 +54,50 @@ export class CameraSource implements InputSource {
   private history:{t:number;point:Point}[]=[]
   private head:number[]=[]
   private callbacks:Callbacks
+  private local = false
+  private trace: CameraTrace | null = null
+  private traceOrigin = 0
+  private tracedFrame: CameraFrameTrace | null = null
+  private videoCallback: number | null = null
   onReading:((reading:CameraReading)=>void)|null=null
   transform:Transform=[...identity]
   constructor(callbacks:Callbacks){this.callbacks=callbacks}
+  startTrace(origin: number) {
+    const video = this.video
+    const trace: CameraTrace = { bundle: this.local ? 'local' : 'cdn',
+      frameWidth: this.context?.canvas.width ?? null, frameHeight: this.context?.canvas.height ?? null,
+      videoFrameCallbackSupported: typeof video?.requestVideoFrameCallback === 'function', frames: [], videoFrames: [] }
+    this.trace = trace
+    this.traceOrigin = origin
+    const presented: VideoFrameRequestCallback = (now, metadata) => {
+      if (this.trace !== trace) return
+      const { presentationTime, expectedDisplayTime, captureTime, receiveTime, ...rest } = metadata
+      trace.videoFrames.push({ ...rest, callbackAt: now - origin, presentationTime: presentationTime - origin,
+        expectedDisplayTime: expectedDisplayTime - origin,
+        captureTime: captureTime === undefined ? null : captureTime - origin,
+        ...(receiveTime === undefined ? {} : { receiveTime: receiveTime - origin }) })
+      this.videoCallback = video?.requestVideoFrameCallback(presented) ?? null
+    }
+    this.videoCallback = video?.requestVideoFrameCallback?.(presented) ?? null
+    return { trace, stop: () => { if (this.trace === trace) this.stopTrace() } }
+  }
+  private stopTrace() {
+    if (this.videoCallback !== null) this.video?.cancelVideoFrameCallback?.(this.videoCallback)
+    if (this.trace) {
+      const indices = new Map(this.trace.videoFrames.map((frame, index) => [frame.mediaTime, index]))
+      for (const frame of this.trace.frames) frame.videoFrame = indices.get(frame.mediaTime) ?? null
+    }
+    this.videoCallback = null
+    this.trace = null
+    this.tracedFrame = null
+  }
   start(clock:()=>number){this.clock=clock;void this.open().catch(e=>this.fail(e))}
   private fail(e:unknown){
     if(this.stopped)return
+    const message = e instanceof Error?e.message:String(e)
+    if (this.tracedFrame && !this.tracedFrame.result) this.tracedFrame.error = { receivedAt: this.clock(), message }
     this.stop()
-    this.callbacks.fail(e instanceof Error?e.message:String(e))
+    this.callbacks.fail(message)
   }
   private watchdog(ms:number,message:string){
     clearTimeout(this.timer);this.timer=window.setTimeout(()=>this.fail(new Error(message)),ms)
@@ -49,8 +118,9 @@ export class CameraSource implements InputSource {
     this.watchdog(60000,'Tracking models could not load. Check your connection or install the camera assets.')
     let local=false
     if(location.protocol!=='file:'){
-      try {const r=await fetch(new URL('web/ready.json',document.baseURI));local=r.ok && (await r.json()).version==='0.0.2'}catch{/* Use upstream assets on first run. */}
+      try {const r=await fetch(new URL('web/ready.json',document.baseURI));local=r.ok && (await r.json()).version===webEyeTrackVersion}catch{/* Use upstream assets on first run. */}
     }
+    this.local=local
     if(this.stopped)return
     const worker=new Worker(new URL('./tracker.worker.js',import.meta.url),{type:'classic'})
     this.worker=worker
@@ -78,6 +148,16 @@ export class CameraSource implements InputSource {
           inferenceStartedAt:Number.isFinite(data.inferenceStartedAt) ? data.inferenceStartedAt + workerClockOffset : undefined,
           inferenceFinishedAt:Number.isFinite(data.inferenceFinishedAt) ? data.inferenceFinishedAt + workerClockOffset : undefined} : null
         if(this.pendingReading)this.onReading?.(this.pendingReading)
+        const traced = this.tracedFrame
+        if (traced && traced.adapterTick === data.t && data.details) {
+          const { result, eyePatchWithheld, eyePatch, timeOrigin, started, finished } = data.details
+          // Subtract time origins before adding high-resolution worker deltas.
+          const offset = timeOrigin - performance.timeOrigin - this.traceOrigin
+          traced.result = { receivedAt: now, inferenceStartedAt: started + offset,
+            inferenceFinishedAt: finished + offset, workerClock: { timeOrigin, started, finished },
+            tracker: eyePatch ? { ...result, eyePatch: eyePatch.value } : result,
+            eyePatchWithheld, correctedAtIntake: { ...r }, late: latency > this.allowedLateness }
+        }
         // Very late frames provide neither current attention nor calibration evidence.
         if(latency>this.allowedLateness){r.eye='lost';r.point=null;r.t=now}
         if(r.point && data.position){
@@ -100,6 +180,7 @@ export class CameraSource implements InputSource {
   }
   drain(t:number,emit:(s:Observation)=>void){
     if(this.pending){
+      if (this.tracedFrame?.result) this.tracedFrame.result.deliveredAt = t
       if(this.pendingReading)this.pendingReading.deliveredAt=t
       this.pendingReading=null
       emit(this.pending);this.pending=null
@@ -108,12 +189,18 @@ export class CameraSource implements InputSource {
     if(this.busy || !ctx || !v || !this.worker || v.readyState<2 || v.currentTime===this.lastFrame)return
     this.lastFrame=v.currentTime;this.busy=true
     this.sampledAt=Math.max(t,this.clock())
+    if (this.trace) {
+      this.tracedFrame = { adapterTick: t, trackerStepTimestamp: t / 1000,
+        sampledAt: this.sampledAt, mediaTime: this.lastFrame, videoFrame: null }
+      this.trace.frames.push(this.tracedFrame)
+    }
     ctx.drawImage(v,0,0,ctx.canvas.width,ctx.canvas.height)
     const image=ctx.getImageData(0,0,ctx.canvas.width,ctx.canvas.height)
-    this.worker.postMessage({type:'frame',t,image},[image.data.buffer])
+    this.worker.postMessage({type:'frame',t,image,details:!!this.tracedFrame},[image.data.buffer])
     this.watchdog(10000,'The tracking worker stopped responding.')
   }
   stop(){
+    this.stopTrace()
     this.onReading=null;this.stopped=true;clearTimeout(this.timer)
     this.worker?.terminate();this.worker=null
     this.stream?.getTracks().forEach(track=>track.stop());this.stream=null

@@ -1,9 +1,13 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { identity, transformPoint } from '../attention/adapters/calibration.ts'
-import { stimulusAt, durationMs, conditions, continuousDurationMs, continuousScoreDuration, continuousStimulusAt, haloStops } from '../attention/calibration/score.ts'
+import { stimulusAt, durationMs, conditions, continuousDurationMs, continuousScoreDuration, continuousScorePlan, continuousStimulusAt, haloStops,
+  reversalTrajectory, type CalibrationCondition } from '../attention/calibration/score.ts'
+import { settledFrom } from '../attention/calibration/settling.ts'
 import { align, error, frameAt, heldFrame, median } from '../attention/calibration/alignment.ts'
-import { fitSession } from '../attention/calibration/fit.ts'
+import { emptyFitTrace, fitSession } from '../attention/calibration/fit.ts'
+import { calibrationImplementationVersion, decodeFullSession, isFullSession, replayFullSession, serializeFullSession,
+  type FullCalibrationSession } from '../attention/calibration/full-session.ts'
 import { validNoise } from '../attention/calibration/profile.ts'
 import { EpisodeInference, episodeDefaults } from '../attention/episodes.ts'
 import { captureTime, isSession, recordFrame, shortenFinalHold, type CalibrationSession } from '../attention/calibration/session.ts'
@@ -183,19 +187,20 @@ test('the centered Gaussian decreases along every ray and the cue can be switche
   assert.equal(sampleScore(3300, { ...conditions.directional, lookaheadMs: 0 }).field.forward, 1)
 })
 
-function continuousRecording(lag = 140) {
+function continuousRecording(lag = 140, condition: CalibrationCondition = conditions.directional) {
   const s: Extract<CalibrationSession, { version: 2 }> = {
     version: 2, score: 'fieldwork-2', width: 1280, height: 800, started: 'synthetic', prior: identity,
-    pixelRatio: 1, origin: 0, frames: [], observations: [], ticks: [], condition: conditions.directional,
+    pixelRatio: 1, origin: 0, frames: [], observations: [], ticks: [], condition,
     appearance: { background: '#647873', ink: '#f7fcf8' },
     replay: { engine: defaults, episode: episodeDefaults, field: fieldDefaults, allowedLateness: 350, priorNoise: null }
   }
-  for (let t = 0; t <= continuousDurationMs + 350; t += 16) {
+  const duration = continuousScoreDuration(condition)
+  for (let t = 0; t <= duration + 350; t += 16) {
     if (t % 816 < 80 && t !== 0) continue
     s.ticks.push(t)
-    if (t <= continuousDurationMs) recordFrame(s, sampleScore(t), t, t + 1)
+    if (t <= duration) recordFrame(s, continuousStimulusAt(t, condition, 1.6), t, t + 1)
   }
-  for (let t = 225; t < continuousDurationMs - 400; t += 40) {
+  for (let t = 225; t < duration - 400; t += 40) {
     const f = frameAt(s.frames, t + 3 - lag)
     if (!f || t % 3600 < 200) continue
     const head = [.05 * Math.sin(t / 330), .02 * Math.cos(t / 890), 1]
@@ -247,6 +252,146 @@ test('V2 export round trips fit, fixed capture associations and downstream repla
   assert.ok(retiredFields.visibleMs > persistence.rendered.staleMs)
   assert.ok(retiredFields.episodes.some(e => e.visibleMs > 0))
   assert.ok(p.episodeValidation.calibrated.continuousVisits.some(v => v.previousLastSupportMsFromMotionStart !== null))
+})
+
+test('full session serialization preserves precision and reproduces accepted and rejected fits with their episode traces', () => {
+  const s = continuousRecording(140, { ...conditions.directional, coherentSettling: true })
+  const tracker = { normPog: [NaN, -0], headVector: new Float64Array([Math.PI, 5e-324, Infinity]),
+    confidence: undefined, facialLandmarks: [{ x: .12345678901234567, y: -Infinity }] }
+  for (const recording of [s, { ...s, observations: s.observations.slice(0, 9) }]) {
+    const fitTrace = emptyFitTrace()
+    const profile = fitSession(recording, { trace: fitTrace })
+    assert.deepEqual(profile, fitSession(recording))
+    const full: FullCalibrationSession = {
+      kind: 'fieldwork-full-calibration', version: 1, calibrationImplementationVersion, trackerVersion: '0.0.2',
+      clock: { unit: 'ms', windowTimeOrigin: 0, runtimeOrigin: 0 },
+      endedAt: recording.ticks.at(-1)!, outcome: profile.accepted ? 'accepted' : 'rejected',
+      priorProfile: null, recording, stimulus: { planned: continuousScorePlan(recording.condition), submissions: [] },
+      camera: { bundle: 'local', frameWidth: 640, frameHeight: 480, videoFrameCallbackSupported: false, videoFrames: [],
+        frames: [{ adapterTick: 0, sampledAt: 0, mediaTime: 0, trackerStepTimestamp: 0, videoFrame: null,
+          result: { tracker, eyePatchWithheld: true, receivedAt: 4, inferenceStartedAt: 1, inferenceFinishedAt: 3,
+            workerClock: { timeOrigin: 0, started: 1, finished: 3 }, late: false,
+            correctedAtIntake: { t: 0, eye: 'lost', quality: 0, point: null } } }] },
+      live: { renderConfig: {}, observations: [], ticks: [] }, fitTrace, profile,
+    }
+    const restored = decodeFullSession(JSON.parse(serializeFullSession(full)))
+    assert.ok(isFullSession(restored))
+    assert.deepEqual(restored.camera.frames[0].result!.tracker, tracker)
+    assert.deepEqual(replayFullSession(restored), { profile, fitTrace })
+    assert.equal(profile.accepted, recording === s)
+    assert.equal(fitTrace.lag.candidates.length, 21)
+    assert.equal(fitTrace.lag.candidates[0].associations.length, recording.observations.length)
+    assert.equal(fitTrace.lag.selectedLagMs, profile.lagMs)
+    assert.equal(fitTrace.episodes.calibrated!.ticks.length, recording.ticks.length)
+    if (profile.accepted) {
+      const selected = fitTrace.lag.candidates.find(c => c.lagMs === profile.lagMs)!
+      assert.equal(selected.associations.filter(a => a.assignment === 'validation' && !a.exclusion).length, profile.validation.count)
+      assert.ok(selected.associations.some(a => a.exclusion === 'blink'))
+      assert.ok(fitTrace.episodes.calibrated!.decisions.some(({ decision }) => decision.kind === 'confirmation-gate'))
+      assert.ok(fitTrace.episodes.calibrated!.ticks.some(tick => tick.fields.length))
+    }
+  }
+})
+
+test('settling waits for a sustained run near the later gaze cluster, including after a blink or missing frames', () => {
+  const samples = Array.from({ length: 35 }, (_, i) => ({
+    t: i * 50, point: i === 10 ? null : { x: i < 8 ? .3 : .7, y: .8 }
+  }))
+  assert.equal(settledFrom(samples, 1.6), 700)
+  assert.equal(settledFrom(samples.filter(s => s.t < 650 || s.t >= 900), 1.6), 1050)
+  assert.equal(settledFrom(samples.map(s => ({ ...s, point: null })), 1.6), null)
+  assert.equal(settledFrom(samples.map((s, i) => ({ ...s, point: { x: i % 2, y: .8 } })), 1.6), null)
+})
+
+test('training holds use the recorded settling choice while held-out observations stay in validation', () => {
+  const s = continuousRecording(120, { ...conditions.directional, coherentSettling: true })
+  for (const o of s.observations) {
+    const f = frameAt(s.frames, captureTime(o))
+    if (f?.context === 'rest' && f.age < 900) o.point = { x: 1.3, y: -.2 }
+  }
+  const p = fitSession(s)
+  assert.ok(p.diagnostics.settling!.applied)
+  assert.ok(p.diagnostics.settling!.visits.every(w => w.confirmedAgeMs! >= 1000 && w.retained > 0))
+  assert.equal(p.validation.count, align(s, p.lagMs).filter(r => r.test).length)
+  const unguarded = fitSession(s, { coherentSettling: false })
+  assert.equal(unguarded.diagnostics.settling!.applied, false)
+  for (const o of s.observations) {
+    const f = frameAt(s.frames, captureTime(o))
+    if (f && heldFrame(f)) o.point = { x: .1, y: 1.5 }
+  }
+  const changed = fitSession(s)
+  assert.deepEqual(changed.transform, p.transform)
+  assert.deepEqual(changed.global, p.global)
+  assert.equal(changed.lagMs, p.lagMs)
+  assert.ok(changed.validation.medianPx! > p.validation.medianPx! + 100)
+})
+
+test('reversal probes retrace each location at both speeds, with zero endpoint velocity and acceleration', () => {
+  const condition = { ...conditions.directional, reversalProbes: true }
+  const at = (t: number) => continuousStimulusAt(t, condition, 1.6)
+  assert.equal(continuousScoreDuration(condition), continuousDurationMs + 10400)
+  const starts = new Map<string, number>()
+  for (let t = 0; t < continuousScoreDuration(condition); t += 40) {
+    const f = at(t)
+    if (f.trajectory === reversalTrajectory) starts.set(f.pass!, t - f.age)
+  }
+  assert.deepEqual([...starts.keys()], ['slow-1', 'fast-1', 'fast-2', 'slow-2'])
+  for (const [pass, t] of starts) {
+    const leg = pass.startsWith('slow') ? 1600 : 1000
+    for (const ms of [0, leg, 2 * leg]) assert.equal(Math.hypot(at(t + ms).vx, at(t + ms).vy, at(t + ms).ax, at(t + ms).ay), 0)
+    for (let age = 0; age < leg; age += 40) {
+      const a = at(t + age), b = at(t + 2 * leg - age)
+      assert.ok(a.heldOut && Math.hypot(a.x - b.x, a.y - b.y, a.vx + b.vx, a.vy + b.vy) < 1e-12)
+    }
+  }
+})
+
+test('a timing offset measured on one reversal predicts an independent repeat despite a fixed spatial bias', () => {
+  const s = continuousRecording(120, { ...conditions.directional, reversalProbes: true })
+  const clean = fitSession(s)
+  for (const o of s.observations) {
+    const f = frameAt(s.frames, captureTime(o))
+    if (o.point && f?.trajectory === reversalTrajectory) {
+      o.point.x += .12
+      o.point.y -= .07
+    }
+  }
+  assert.ok(isSession(s))
+  const p = fitSession(s)
+  assert.deepEqual(p.transform, clean.transform)
+  assert.deepEqual(p.validation, clean.validation)
+  assert.deepEqual(p.global, clean.global)
+  assert.equal(p.lagMs, clean.lagMs)
+  assert.ok(p.diagnostics.reversals!.length === 2)
+  for (const r of p.diagnostics.reversals!) {
+    assert.equal(r.estimate.lagMs, 120)
+    assert.equal(r.repeat.lagMs, 120)
+    assert.ok(r.repeatLockedErrorPx! < r.repeatZeroErrorPx!)
+    const unbiased = clean.diagnostics.reversals!.find(probe => probe.speed === r.speed)!
+    assert.ok(Math.abs(r.repeatLockedErrorPx! - unbiased.repeatLockedErrorPx!) < 1e-8)
+    assert.ok(r.repeatPositionAtLockedLag!.medianErrorPx! > 100)
+  }
+  for (const o of s.observations) {
+    const f = frameAt(s.frames, captureTime(o))
+    if (f?.trajectory === reversalTrajectory && f.pass?.endsWith('-2')) {
+      const target = frameAt(s.frames, captureTime(o) - 240)!
+      o.point = { x: target.x * .73 + .08 * target.y + .09, y: .84 * target.y - .04 * target.x + .12 }
+    }
+  }
+  for (const r of fitSession(s).diagnostics.reversals!) {
+    assert.equal(r.estimate.lagMs, 120)
+    assert.equal(r.repeat.lagMs, 240)
+    assert.equal(r.repeatDifferenceMs, 120)
+  }
+  for (const o of s.observations) {
+    const f = frameAt(s.frames, captureTime(o))
+    if (f?.trajectory === reversalTrajectory && f.pass?.endsWith('-2')) o.point = null
+  }
+  for (const r of fitSession(s).diagnostics.reversals!) {
+    assert.equal(r.estimate.lagMs, 120)
+    assert.equal(r.repeat.lagMs, null)
+    assert.equal(r.repeatLockedErrorPx, null)
+  }
 })
 
 test('shortening the held-out final fixation preserves the training score and reports each visit', () => {

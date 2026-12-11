@@ -99,6 +99,7 @@ export function isSession(value: unknown): value is CalibrationSession {
     Array.isArray(s.frames) && s.frames.length <= 40000 && s.frames.length > 0 &&
     s.frames.every((f, i) => f && [f.x, f.y, f.t, f.scoreTime, f.age, f.opacity, f.scale, f.core, f.vx, f.vy].every(finite) &&
       f.opacity >= 0 && f.opacity <= 1 && Number.isInteger(f.segment) && ['rest', 'pursuit', 'relocation'].includes(f.context) &&
+      (f.submittedVelocity == null || finite(f.submittedVelocity.x) && finite(f.submittedVelocity.y)) &&
       (!v2 || !!f.field && [f.ax, f.ay, f.field.dx, f.field.dy, f.field.angle, f.field.forward, f.field.backward].every(finite) &&
         f.field.forward >= 1 && f.field.backward >= 1 && f.context !== 'relocation' && f.opacity === 1 &&
         typeof f.heldOut === 'boolean' && typeof f.extended === 'boolean' &&

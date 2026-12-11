@@ -8,6 +8,15 @@ export function viewportRect(el: Element):Rect {
 }
 export interface Registered {id:string; bounds:()=>Rect; rect:Rect; value:RegionState}
 export interface Trace { t:number; raw:number|null; estimate:number|null; fixation:number; response:number; baseline:number|null; status:string }
+export interface RuntimeObservationTrace {
+  deliveredAt: number
+  sample: Observation
+  accepted: boolean
+  excluded: boolean
+  fieldAccepted: boolean
+  filtered: Observation['point']
+  estimate: Observation['point']
+}
 export class AttentionRuntime {
   engine=new AttentionEngine()
   reference:AttentionEngine|null=null
@@ -19,6 +28,7 @@ export class AttentionRuntime {
   cost=0
   fields:AttentionFields|null=null
   excludeSample:((sample:Observation)=>boolean)|null=null
+  onObservation:((row:RuntimeObservationTrace)=>void)|null=null
   private recordLast=-Infinity
   private listeners=new Set<()=>void>()
   private source:InputSource|null=null
@@ -36,6 +46,8 @@ export class AttentionRuntime {
     return ()=>{this.regions.delete(id)}
   }
   clock=()=>this.paused?this.elapsed:performance.now()-this.origin
+  /** Conversion for diagnostics. The runtime clock does not pause during calibration. */
+  performanceOrigin=()=>this.origin
   // Replay can rebuild from its prefix on the first frame at a new playhead.
   use(source:InputSource|null, startAt=0) {
     this.source?.stop?.()
@@ -65,6 +77,8 @@ export class AttentionRuntime {
     if(accepted)this.reference?.observe(sample)
     const excluded=this.excludeSample?.(sample)
     const fieldAccepted=!excluded && this.fields?.observe(sample)
+    this.onObservation?.({ deliveredAt: this.elapsed, sample, accepted, excluded: !!excluded, fieldAccepted: !!fieldAccepted,
+      filtered: this.engine.state.position, estimate: this.engine.state.estimate })
     if(this.recording && !excluded && !this.fields?.suspended && (accepted || fieldAccepted)
       && sample.t>=this.recordOrigin && sample.t>this.recordLast){
       this.recordLast=sample.t

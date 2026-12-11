@@ -12,7 +12,7 @@ export interface Stimulus extends Point {
   vy: number
 }
 const sites = [
-  [.5, .5], [.16, .23], [.83, .76], [.81, .19], [.19, .79], [.51, .18], [.48, .82],
+  [.5, .5], [.16, .23], [.83, .76], [.81, .19], [.19, .79], [.51, .18], [.48, .82], [.40, .37],
 ] as const
 // Control points are offsets from each chord's midpoint. Reversed chords share a bow.
 const itinerary = [
@@ -62,6 +62,8 @@ export interface CalibrationCondition {
   elongation: number
   asymmetry: number
   shortFinalHold?: boolean
+  reversalProbes?: boolean
+  coherentSettling?: boolean
 }
 
 export const shortFinalHoldMs = 3500
@@ -76,7 +78,7 @@ export function validCondition(c: CalibrationCondition | undefined) {
   return !!c && [c.timeScale, c.lookaheadMs, c.strength, c.elongation, c.asymmetry].every(Number.isFinite) &&
     c.timeScale >= 1 && c.timeScale <= 2 && c.lookaheadMs >= 0 && c.lookaheadMs <= 600 &&
     [c.strength, c.elongation, c.asymmetry].every(v => v >= 0 && v <= 1) &&
-    (c.shortFinalHold === undefined || typeof c.shortFinalHold === 'boolean')
+    [c.shortFinalHold, c.reversalProbes, c.coherentSettling].every(v => v === undefined || typeof v === 'boolean')
 }
 
 interface Segment extends Phrase {
@@ -125,10 +127,40 @@ move(0, 2450, -.075, -.015)
 hold(0, true, 9000)
 
 export const continuousDurationMs = continuous.at(-1)!.end
-const shortDurationMs = continuous.at(-1)!.start + shortFinalHoldMs
+export const reversalTrajectory = 'out-and-back'
+
+// Insert closed excursions at the start of each diagonal. Both return to its exact origin.
+const withReversals: Segment[] = []
+function appendTimed(segment: Segment, length: number) {
+  const start = withReversals.at(-1)?.end ?? 0
+  withReversals.push({ ...segment, id: withReversals.length, start, end: start + length })
+}
+for (const segment of continuous) {
+  if (segment.trajectory === 'diagonal-bow') {
+    const first = segment.pass === 'slow'
+    const speeds = first ? ['slow', 'fast'] : ['fast', 'slow']
+    for (const speed of speeds) {
+      appendTimed({ ...segment, to: 7, bx: .012, by: -.025, trajectory: reversalTrajectory,
+        pass: speed + (first ? '-1' : '-2') }, speed === 'slow' ? 3200 : 2000)
+    }
+  }
+  appendTimed(segment, segment.end - segment.start)
+}
+
+function scoreEnd(segments: Segment[], condition: CalibrationCondition) {
+  const final = segments.at(-1)!
+  return condition.shortFinalHold ? final.start + shortFinalHoldMs : final.end
+}
 
 export function continuousScoreDuration(condition: CalibrationCondition) {
-  return (condition.shortFinalHold ? shortDurationMs : continuousDurationMs) * condition.timeScale
+  return scoreEnd(condition.reversalProbes ? withReversals : continuous, condition) * condition.timeScale
+}
+
+export function continuousScorePlan(condition: CalibrationCondition) {
+  const segments = condition.reversalProbes ? withReversals : continuous
+  const end = scoreEnd(segments, condition)
+  return { sites, haloStops, timeScale: condition.timeScale, durationMs: end * condition.timeScale,
+    segments: segments.map(segment => ({ ...segment, end: Math.min(segment.end, end) })) }
 }
 
 export interface DirectionalField {
@@ -151,16 +183,20 @@ export interface ContinuousStimulus extends Stimulus {
 
 function geometry(time: number, condition: CalibrationCondition) {
   const { timeScale } = condition
-  const end = condition.shortFinalHold ? shortDurationMs : continuousDurationMs
+  const segments = condition.reversalProbes ? withReversals : continuous
+  const end = scoreEnd(segments, condition)
   const t = Math.min(end, Math.max(0, time / timeScale))
-  const p = continuous.find(p => t < p.end) ?? continuous.at(-1)!
+  const p = segments.find(p => t < p.end) ?? segments.at(-1)!
   const age = (t - p.start) * timeScale, length = (Math.min(p.end, end) - p.start) * timeScale
-  const u = age / length
   const [x0, y0] = sites[p.from], [x1, y1] = sites[p.to]
   if (p.context === 'rest') return { p, age, length, x: x0, y: y0, vx: 0, vy: 0, ax: 0, ay: 0 }
+  const roundTrip = p.trajectory === reversalTrajectory
+  const leg = roundTrip ? length / 2 : length
+  const returning = roundTrip && age > leg
+  const u = (returning ? length - age : age) / leg
   // Quintic easing has zero velocity and acceleration at both endpoints.
-  const s = u ** 3 * (10 + u * (-15 + 6 * u)), ds = 30 * (u * (1 - u)) ** 2 / length
-  const dds = 60 * u * (1 - u) * (1 - 2 * u) / length ** 2
+  const s = u ** 3 * (10 + u * (-15 + 6 * u)), ds = (returning ? -30 : 30) * (u * (1 - u)) ** 2 / leg
+  const dds = 60 * u * (1 - u) * (1 - 2 * u) / leg ** 2
   const bow = 4 * s * (1 - s), dx = x1 - x0 + 4 * p.bx * (1 - 2 * s), dy = y1 - y0 + 4 * p.by * (1 - 2 * s)
   return {
     p, age, length, x: x0 + (x1 - x0) * s + p.bx * bow, y: y0 + (y1 - y0) * s + p.by * bow,

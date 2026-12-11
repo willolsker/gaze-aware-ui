@@ -127,12 +127,19 @@ When the camera is ready, follow the moving center with your eyes. Calibration t
 | URL query | Score |
 | --- | --- |
 | Default or `?calibration=directional` | Continuous movement with the forward-biased halo |
+| `?calibration=reversals` | Directional score with two slow and two fast out-and-back excursions |
 | `?calibration=isotropic` | Same coordinates and timing with a round halo |
 | `?calibration=slower` | Same directional score and coordinates with all segments 1.35× as long |
 
 `attention/calibration/score.ts` contains the condition parameters and score. Lookahead in milliseconds, directional strength, elongation and forward asymmetry can be adjusted independently. Set strength to zero to disable anisotropy. The default lookahead is 340 ms. The slower condition keeps the lookahead fixed in wall-clock time, so its slower motion produces a weaker bias where anticipated displacement decreases.
 
 The center remains visible from the first frame through the final hold. Quintic easing joins bowed movements to exact rests with zero boundary velocity and acceleration. The score visits the center three times and revisits two peripheral sites. Ordinary holds last 2.5 s and the final central hold lasts 9 s. Enable **Short final hold** before repeating calibration to use a 3.5 s final hold and a 57.7 s score at normal speed. The repeated diagonal bow has the same eased trajectory on its 4.2 s and 2.1 s passes. Each rest has its own segment/visit ID, with a separate site ID for grouping repeated coordinates. The two bow passes have a common trajectory ID and separate pass IDs.
+
+In **Settings → Calibration measurements**, enable **Add slow and fast reversals** before selecting Camera or repeating calibration. The dot retraces a short bowed path at two speeds. The second visit presents the speeds in reverse order. The four excursions add 10.4 seconds at normal speed. Their captures are reserved for timing diagnostics and excluded from the primary spatial fit and validation.
+
+For each speed, `diagnostics.reversals` estimates an offset on the first excursion and applies it unchanged to the second. The loss compares gaze and submitted-target displacements over roughly 210 ms, averaging the outward and return legs' median errors in CSS pixels. A constant gaze offset cancels in this calculation. The report compares repeat motion error at zero and at the first-pass offset, and reports position error, signed along- and cross-path residuals, and the second pass's independently estimated offset. Each sweep uses the same captures across offsets. The 3%-of-minimum span describes the width of the loss minimum. A boundary-reaching minimum, weak motion correspondence or missing directional evidence yields an unresolved estimate. These offsets are diagnostics of apparent lag.
+
+**Require stable gaze before fitting each hold** enables an independent experiment. After the 300 ms guard, the fitter estimates the visit's eventual gaze location from its later half. It admits training samples starting when at least four readings have stayed nearby for 150 ms, breaking the run on an unusable reading or a gap over 100 ms. The radius is 2.5 times the later median deviation, bounded between 3.5% and 8% of viewport height. A visit without a qualifying run supplies no stationary training observations. Held-out errors still include the original eligible samples. A stable off-target gaze can qualify, so held-out target error remains the accuracy check.
 
 The halo uses a centered Gaussian falloff that goes smoothly from the center outward along every ray. The two halves share the same cross-axis scale. Longitudinal scale grows with lookahead displacement and can grow further in the forward half. The shape becomes round as the displacement goes to zero, including sustained holds, and starts to extend just before departure. The browser transforms a pair of clipped gradients and a single gently pulsing dot. The ink is brighter than the paper to give the dot the luminance maximum. Light lab backgrounds are muted during calibration to keep the core visible. The halo transforms never enter the target coordinates.
 
@@ -145,11 +152,16 @@ npm run --silent calibration:fit -- fieldwork-calibration.json > refitted-profil
 npm run --silent calibration:fit -- fieldwork-calibration.json --replay calibrated > replay.jsonl
 npm run --silent calibration:fit -- fieldwork-calibration.json --compare-evidence
 npm run --silent calibration:fit -- fieldwork-calibration.json --compare-final-hold
+npm run --silent calibration:fit -- fieldwork-calibration.json --compare-settling
 ```
 
 Replay variants are `raw`, `prior`, `stationary`, `calibrated-generic` and `calibrated`. Join replay `observationT` to the original observation's `t`. The recording stores the tracker point once. Replay reconstructs the calibrated observation, filter position and prediction, filter reliability and radius, episode state and uncertainty, and field centers, covariance and opacity. Episode inference consumes the corrected observations directly, alongside the separate display filter. The report is a counterfactual from a clean reset with no attention feedback. It models the configured field dynamics, with rendered opacity reported before the lab renderer’s display-mode and styling choices.
 
 Use `--confirmation-rate learned|bounded|generic` with `--replay` to override the recorded setting. `--compare-evidence` runs all three rates on the same calibrated observations and noise model. `--compare-final-hold` trims an existing full V2 recording to the shorter final hold and compares fits, segment medians, final-visit acquisition and drift windows.
+
+`--compare-settling` refits the same recording with both stationary rules. Use `fixedHoldMedianPx` and `fixedHoldP90Px` to compare the resulting maps on identical held-out stationary captures. Each fit also reports its own lag, validation, missed visits and off-target confirmations.
+
+With the local Labvanced paired dataset and Python 3 installed, run `npm run --silent calibration:benchmark-settling`. This joins the published paired CSVs to the original grid trial metadata by session and trial IDs. For each visible hold, it measures EyeLink distance to the target at the first eligible webcam reading after 300 ms, after a fixed wait equal to the median detected settling time, and after that visit's coherent run. The three counts share a denominator restricted to visits with a run and a paired reference available within 100 ms of each cutoff. The webcam gate is 0.35 and the reference radius is 60 px. These trials used jumping grid targets and the published paired timestamps.
 
 All runtime times are monotonic milliseconds. `sampledAt` approximates capture with the start of the canvas copy. The original adapter observation timestamp `t` still drives the live algorithms and is preserved for replay. Inference start/end use the worker clock translated onto the runtime clock. `received` is the worker result arrival and `deliveredAt` is the runtime drain tick. `mediaTime` is a separate video playback clock in seconds. Stimulus timestamps record browser style submission, which approximates presentation. Camera exposure and physical display scanout are unmeasured. V1 uses its original observation timestamp for capture alignment and arrival-by-frame as a replay approximation.
 
@@ -170,6 +182,30 @@ Run repeated, counterbalanced isotropic and directional takes with the same came
 The camera downloads a pinned tracker bundle, pinned BlazeGaze weights, and the upstream MediaPipe face model and WASM runtime. All image processing stays in the browser. To serve the tracker bundle and gaze weights yourself, run `npm run camera:assets` before building. MediaPipe still requires access to its upstream asset hosts. Target a recent Chromium browser with camera permissions, worker graphics support and a WebGL-capable device. Denial, unavailable models, or a stalled worker return to pointer simulation. Switching the input source terminates the worker and stops each media track, including a stream granted after cancellation.
 
 Upstream references: [JavaScript documentation](https://github.com/RedForestAI/WebEyeTrack/blob/main/js/README.md), [released inference source](https://github.com/RedForestAI/WebEyeTrack/blob/5c0a7548df1c70a6739debadd1e16ab795d1b5ee/js/src/WebEyeTrack.ts), [published proxy](https://github.com/RedForestAI/WebEyeTrack/blob/5c0a7548df1c70a6739debadd1e16ab795d1b5ee/js/src/WebEyeTrackProxy.ts), [model weights](https://github.com/RedForestAI/WebEyeTrack/tree/75fbd2f5f784f2eb3a39675a8dcbf1b01c697f1c/js/examples/minimal-example/public/web). WebEyeTrack is MIT-licensed work by Eduardo Davalos and collaborators.
+
+#### Full calibration sessions
+
+Choose **Settings → Calibration measurements → Export full session** after a calibration. The latest session stays available while the page is open, including rejected and interrupted runs. **Export profile** and **Export calibration recording** retain their existing formats. The full JSON includes facial landmarks and pose data. The camera frames and the SDK's eye crop are omitted.
+
+```sh
+npm run --silent calibration:fit -- fieldwork-full-session.json --verify-full-session
+npm run --silent calibration:fit -- fieldwork-full-session.json --replay calibrated
+```
+
+Verification refits and replays the embedded `recording` using the identified calibration implementation. It compares the regenerated profile and trace against the originals, including lag and affine outputs, assignments, weights, episode decisions, transitions and field dynamics. It reports exact agreement separately from agreement within floating-point tolerance (absolute `1e-10` plus relative `1e-12`). Discrete decisions must agree. Interrupted runs can contain only partial inputs. A thrown fit is exported with its error and the trace collected before the exception. Runs without a completed fit have no original result for verification.
+
+| Section | Contents |
+| --- | --- |
+| `recording` and `priorProfile` | Original V2 fit and replay inputs, including viewport and DPR, prior transform, configuration, condition, palette, observations and drain ticks. Includes the complete previously applied profile when present. |
+| `camera` | Frames sent to WebEyeTrack during calibration and the drain window, including invalid and late results. `calibrationObservation` identifies the corresponding V2 observation by index. Null denotes a result outside the fitting input window. A frame with no result was still in flight at the end or encountered an error. Frames skipped by the existing sampling loop have no tracker result. |
+| `stimulus` | The piecewise score plan and CSS styles submitted for each draw. The optional DOM measurement provides the laid-out core center and size in viewport CSS pixels at a runtime tick while the submission was still current. Fitting uses the unrounded V2 targets and submission times. |
+| `fitTrace.settling` and `fitTrace.lag` | Settling decisions and coherent-run evaluations, both objectives in the 21-offset training sweep, and indexed target associations, partitions, exclusions and starting weights at each offset. |
+| `fitTrace.spatial` | Stationary visit medians, attempted affine maps, solver outcomes, weighted squared residuals in normalized coordinates, robust reweighting rounds and per-observation mapped positions. |
+| `live` and `fitTrace.episodes` | Live prior-map observations and filter output while the dialog suppresses live attention fields. Each episode validation variant records corrected and filtered coordinates, effective scores and thresholds, decisions, transitions, and the field centers, covariance and opacity evaluated before canvas styling. |
+
+Timing in the full session uses monotonic runtime milliseconds. The adapter tick, canvas-copy start, inference start and completion, result arrival, drain tick, stimulus style submission and DOM measurement each identify a distinct event. Canvas-copy start (`sampledAt`) remains the fitting algorithm's capture proxy. Browser video callbacks can supply a capture time and compositor submission time alongside the estimated display time. A camera row links to video callback metadata by exact `mediaTime` equality when a match exists. That timestamp alone cannot establish which compositor frame the canvas copied. Sensor exposure and physical stimulus display times are unavailable. `mediaTime` stays in video seconds. The tracker timestamp, tracker durations and native worker clock readings retain their original values alongside the translated event times.
+
+WebEyeTrack 0.0.2 exposes gaze, landmarks, pose, blendshapes and processing durations. Its published result has no per-observation gaze confidence or hardware capture timestamp. Fieldwork's adapter quality (0.83 for normalized open-eye results) is a separate value. The raw result preserves tracker fields when present, with an explicit flag for the image-valued `eyePatch` omission. Finite numbers retain their round-trip precision in JSON. The `$fieldwork` encoding preserves negative zero, non-finite numbers, undefined values and numeric typed arrays. The offline command decodes these values automatically. [Published WebEyeTrack 0.0.2 result type](https://cdn.jsdelivr.net/npm/webeyetrack@0.0.2/dist/types.d.ts)
 
 ## Recording and diagnostics
 

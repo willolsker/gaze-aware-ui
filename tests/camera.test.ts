@@ -8,7 +8,10 @@ function hardware(t:import('node:test').TestContext,permission?:Promise<unknown>
  let stops=0,workers=0,terminations=0,frames=0
  const track={stop(){stops++},addEventListener(){}}
  const stream={getTracks:()=>[track],getVideoTracks:()=>[track]}
- const video={muted:false,playsInline:false,srcObject:null,currentTime:1,readyState:4,videoWidth:4,videoHeight:4,play:async()=>{},pause(){}}
+ let videoFrame: VideoFrameRequestCallback | undefined
+ const video={muted:false,playsInline:false,srcObject:null,currentTime:1,readyState:4,videoWidth:4,videoHeight:4,play:async()=>{},pause(){},
+   requestVideoFrameCallback(callback: VideoFrameRequestCallback){ videoFrame=callback;return 1 },
+   cancelVideoFrameCallback(){ videoFrame=undefined }}
  const canvas={width:4,height:4,getContext:()=>({canvas,drawImage(){},getImageData:()=>({data:new Uint8ClampedArray(64)})})}
  let worker:FakeWorker
  class FakeWorker{
@@ -25,7 +28,8 @@ function hardware(t:import('node:test').TestContext,permission?:Promise<unknown>
    Object.defineProperty(globalThis,key,{configurable:true,writable:true,value})
    t.after(()=>{if(original)Object.defineProperty(globalThis,key,original);else Reflect.deleteProperty(globalThis,key)})
  }
- return {stream,video,stats:()=>({stops,workers,terminations,frames}),send:(data:unknown)=>worker.onmessage?.({data})}
+ return {stream,video,stats:()=>({stops,workers,terminations,frames}),send:(data:unknown)=>worker.onmessage?.({data}),
+   present: (now: number, metadata: VideoFrameCallbackMetadata) => videoFrame?.(now, metadata)}
 }
 test('stopping while permission is pending stops a late stream without starting inference',async t=>{
  let resolve!:(s:unknown)=>void
@@ -51,11 +55,12 @@ test('model errors release a granted camera before reporting the failure',async 
  source.start(()=>100);await next();hw.send({type:'error',message:'model unavailable'})
  assert.match(reason,/model unavailable/);assert.equal(hw.stats().terminations,1)
 })
-test('the worker bridge runs local inference and posts measurement fields without pixels or landmarks',async()=>{
+test('the worker forwards calibration metadata and keeps both input frames and eye crops out of its replies',async()=>{
  const sent:Record<string,unknown>[]=[]
  class Tracker{
    async initialize(){}
-   async step(_frame:unknown,t:number){assert.equal(t,.4);return {facialLandmarks:[{}],gazeState:'open',normPog:[.1,-.2],headVector:[0,0,1],durations:{total:22},eyePatch:{}}}
+   async step(_frame:unknown,t:number){assert.equal(t,.4);return {facialLandmarks:[{x:.1234567890123456}],gazeState:'open',
+     normPog:[.1,-.2],headVector:[0,0,1],durations:{total:22,pose:1},eyePatch:{data:[42]}, confidence: .82}}
  }
  const self:any={fetch:async()=>{},postMessage:(m:Record<string,unknown>)=>sent.push(m)}
  vm.runInNewContext(readFileSync(new URL('../attention/adapters/tracker.worker.js',import.meta.url),'utf8'),
@@ -64,6 +69,49 @@ test('the worker bridge runs local inference and posts measurement fields withou
  await self.onmessage({data:{type:'frame',t:400,image:{}}})
  assert.equal(sent[0].type,'ready');assert.equal(sent[1].t,400)
  assert.deepEqual(Object.keys(sent[1]).sort(),['eye','face','head','inferenceFinishedAt','inferenceStartedAt','position','processing','t','type'])
+ await self.onmessage({data:{type:'frame',t:400,image:{data:[44]},details:true}})
+ const { result, eyePatchWithheld } = sent[2].details as { result: Record<string, unknown>; eyePatchWithheld: boolean }
+ assert.equal(eyePatchWithheld,true)
+ assert.equal(result.eyePatch,undefined)
+ assert.equal(sent[2].image,undefined)
+ assert.equal(result.confidence,.82)
+ assert.deepEqual(result.facialLandmarks,[{x:.1234567890123456}])
+ assert.deepEqual(result.durations,{total:22,pose:1})
+})
+
+test('full camera trace keeps invalid and late results, browser timing and drain provenance', async t => {
+  const hw = hardware(t)
+  const source = new CameraSource({status(){},ready(){},fail:assert.fail})
+  let now = 100
+  source.start(() => now)
+  t.after(() => source.stop())
+  await next()
+  hw.send({type:'ready'})
+  const capture = source.startTrace(10)
+  source.drain(now, assert.fail)
+  hw.present(110, { mediaTime: 1, width: 4, height: 4, presentedFrames: 1, presentationTime: 109,
+    expectedDisplayTime: 116, captureTime: 92 })
+  now = 150
+  const timing = { timeOrigin: performance.timeOrigin, started: 112, finished: 118 }
+  hw.send({ type: 'result', t: 100, face: false, eye: 'closed', position: [NaN, -0],
+    details: { ...timing, result: { normPog: [NaN, -0] }, eyePatchWithheld: false } })
+  source.drain(now, sample => assert.equal(sample.eye,'lost'))
+  hw.video.currentTime = 2
+  source.drain(160, assert.fail)
+  now = 550
+  hw.send({ type: 'result', t: 160, face: true, eye: 'open', position: [0, 0],
+    details: { ...timing, result: { normPog: [0, 0] }, eyePatchWithheld: true } })
+  source.drain(now, sample => assert.equal(sample.point,null))
+  capture.stop()
+  const [invalid, late] = capture.trace.frames
+  assert.equal(invalid.videoFrame,0)
+  assert.equal(capture.trace.videoFrames[0].captureTime,82)
+  assert.equal(invalid.result!.inferenceFinishedAt,108)
+  assert.equal(invalid.result!.deliveredAt,150)
+  assert.deepEqual(invalid.result!.tracker.normPog,[NaN,-0])
+  assert.deepEqual(late.result!.correctedAtIntake.point,{x:.5,y:.5})
+  assert.equal(late.result!.late,true)
+  assert.equal(late.videoFrame,null)
 })
 
 test('calibration tap preserves raw coordinates, eye state and capture timing before live filtering', async t => {

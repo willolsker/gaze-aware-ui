@@ -9,6 +9,7 @@
     "preview": "vite preview",
     "test": "node --experimental-strip-types --test tests/*.test.ts",
     "calibration:fit": "node --experimental-strip-types scripts/refit.ts",
+    "calibration:benchmark-settling": "node --experimental-strip-types scripts/benchmark-settling.ts",
     "profile": "node --experimental-strip-types scripts/profile.ts",
     "camera:assets": "node scripts/camera-assets.mjs"
   },

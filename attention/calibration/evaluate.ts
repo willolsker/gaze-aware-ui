@@ -4,7 +4,7 @@ import type { Transform } from '../adapters/calibration.ts'
 import { heldFrame, median } from './alignment.ts'
 import type { NoiseModel } from './profile.ts'
 import type { CalibrationSession, Frame } from './session.ts'
-import { replayCalibration } from './replay.ts'
+import { replayCalibration, type ReplayTrace } from './replay.ts'
 
 const radius = .10 // viewport heights, shared across replay stages
 const freshness = 250
@@ -18,7 +18,7 @@ const summary = (a: number[]) => a.length ? median(a) : null
 interface Visit {
   frame: Frame
   start: number
-  approach: Frame | undefined
+  approaches: Frame[]
   previousRest: Frame | undefined
   startMove: number | null
   departed: Record<Stage, number | null>
@@ -33,14 +33,16 @@ interface Visit {
   previewAcquired: number | null
 }
 export function evaluateEpisodes(s: CalibrationSession, map: Transform, noise: NoiseModel | null,
-  confirmationRate?: ConfirmationRate) {
+  confirmationRate?: ConfirmationRate, trace?: ReplayTrace) {
   const aspect = s.width / s.height
   const first = [...Map.groupBy(s.frames, f => f.segment).values()].map(frames => frames[0])
   const visits = first.flatMap((frame, i): Visit[] => {
     if (frame.context !== 'rest' || !heldFrame(frame)) return []
-    const approach = first[i - 1], previousRest = first[i - 2]
+    const previous = first.slice(0, i).findLastIndex(f => f.context === 'rest')
+    const previousRest = first[previous]
+    const approaches = first.slice(previous + 1, i), approach = approaches[0]
     return [{
-      frame, start: frame.t - frame.age, approach, previousRest,
+      frame, start: frame.t - frame.age, approaches, previousRest,
       startMove: approach?.context === 'pursuit' ? approach.t - approach.age : null,
       departed: stages(() => null), acquired: stages(() => null), atOld: new Set(), ids: new Set(),
       oldEpisodeId: null, oldLastSupport: null, oldDepartureDetected: null, oldRetired: null,
@@ -48,7 +50,7 @@ export function evaluateEpisodes(s: CalibrationSession, map: Transform, noise: N
     }]
   })
   const restById = new Map(visits.map(v => [v.frame.segment, v]))
-  const approachById = new Map(visits.filter(v => v.approach).map(v => [v.approach!.segment, v]))
+  const approachById = new Map(visits.flatMap(v => v.approaches.map(f => [f.segment, v] as const)))
   const outgoingById = new Map(visits.filter(v => v.previousRest).map(v => [v.previousRest!.segment, v]))
   const shifts: number[] = [], inkShifts: number[] = []
   let prior: { id: number; segment: number; t: number; center: Point; ink: Point } | undefined
@@ -62,9 +64,12 @@ export function evaluateEpisodes(s: CalibrationSession, map: Transform, noise: N
   const tails = new Map<number, { id: number; retirementMs: number; visibleMs: number }>()
   const visibleRetiredIds = new Set<number>()
   let previewVisibleMs = 0
-  for (const r of replayCalibration(s, map, noise, confirmationRate)) {
+  for (const r of replayCalibration(s, map, noise, confirmationRate, trace)) {
     const { frame: f, t, episode, fields } = r
-    if (t > s.frames.at(-1)!.t) break
+    if (t > s.frames.at(-1)!.t) {
+      if (trace) continue
+      break
+    }
     for (const event of r.transitions) {
       if (event.phase === 'retired') {
         const retirementMs = event.retiredAt! - s.origin

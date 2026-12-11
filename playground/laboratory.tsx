@@ -10,6 +10,7 @@ import type { Rect } from '../attention/spatial'
 import { ContinuousCalibration } from './ContinuousCalibration'
 import {fitSession} from '../attention/calibration/fit'
 import {isSession,type CalibrationSession } from '../attention/calibration/session'
+import { serializeFullSession, type FullCalibrationSession } from '../attention/calibration/full-session'
 import { validNoise,type NoiseModel,type CalibrationProfile } from '../attention/calibration/profile'
 import { ConfigurationPanel } from './ConfigurationPanel'
 import { defaultConfig, type LabConfig, type Scene } from './presets'
@@ -35,7 +36,11 @@ const viewport = () => ({ width: Math.max(1, innerWidth), height: Math.max(1, in
 const screen = { x: 0, y: 0, w: 1, h: 1 }
 
 function download(name: string, contents: unknown) {
-  const url = URL.createObjectURL(new Blob([JSON.stringify(contents, null, 2)], { type: 'application/json' }))
+  downloadJSON(name, JSON.stringify(contents, null, 2))
+}
+
+function downloadJSON(name: string, json: string) {
+  const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }))
   const link = document.createElement('a')
   link.href = url
   link.download = name
@@ -66,7 +71,10 @@ function Laboratory() {
   const [ready, setReady] = useState(false)
   const [procedure, setProcedure] = useState<true | null>(null)
   const [shortFinalHold, setShortFinalHold] = useState(false)
+  const [reversalProbes, setReversalProbes] = useState(() => new URLSearchParams(location.search).get('calibration') === 'reversals')
+  const [coherentSettling, setCoherentSettling] = useState(false)
   const [result,setResult]=useState<CalibrationProfile|null>(savedProfile)
+  const [fullSession, setFullSession] = useState<FullCalibrationSession | null>(null)
   const traceFile=useRef<HTMLInputElement>(null)
   const calibrationTrace=useRef<CalibrationSession|null>(null)
   const takeNoise=useRef<NoiseModel|null>(null)
@@ -93,6 +101,9 @@ function Laboratory() {
   useLayoutEffect(() => {
     activeView.current = { config, scene, diagnostics, hidden, procedure }
   }, [config, scene, diagnostics, hidden, procedure])
+  const renderConfig = useCallback(() => structuredClone({
+    ...activeView.current, excludeRect: exclusion.current,
+  }), [])
 
   const finishRecording = useCallback(() => {
     runtime.recording = false
@@ -370,6 +381,10 @@ function Laboratory() {
                 onChange={e => setShortFinalHold(e.target.checked)}/>Short final hold</label>
             </div>}
             <details><summary>Calibration measurements</summary>
+              <label className="lab-check"><input type="checkbox" checked={reversalProbes}
+                onChange={e => setReversalProbes(e.target.checked)}/>Add slow and fast reversals to the next recording</label>
+              <label className="lab-check"><input type="checkbox" checked={coherentSettling}
+                onChange={e => setCoherentSettling(e.target.checked)}/>Require stable gaze before fitting each hold on the next recording</label>
               <button onClick={()=>traceFile.current?.click()}>Refit recording</button>
               <input hidden ref={traceFile} type="file" accept=".json,application/json" onChange={async e=>{
                 const file=e.target.files?.[0]
@@ -385,9 +400,20 @@ function Laboratory() {
                   setNotice('Recording refitted for inspection.')
                 }catch{setNotice('Choose a Fieldwork calibration recording.')}
               }}/>
+              {fullSession && <div className="lab-actions">
+                <button onClick={() => downloadJSON('fieldwork-full-session.json', serializeFullSession(fullSession))}>
+                  Export full session
+                </button>
+              </div>}
               {result && <>
               <p className="lab-status">{result.accepted?'Accepted':'Insufficient evidence'} · {result.lagMs} ms apparent lag · {Math.round(result.coverage*100)}% grid coverage<br/>
                 Held-out median error {result.validation.medianPx?.toFixed(1)??'—'} px across {result.validation.count} samples</p>
+              {!!result.issues?.length && <ul>{result.issues.map(issue => <li key={issue}>{issue}</li>)}</ul>}
+              {result.diagnostics?.reversals?.map(r => <p className="lab-status" key={r.speed}>
+                {r.speed === 'slow' ? 'Slow' : 'Fast'} reversal · {r.estimate.lagMs === null ? 'Timing unresolved' : `First-pass offset ${r.estimate.lagMs} ms`}
+                {r.repeatZeroErrorPx !== null && r.repeatLockedErrorPx !== null &&
+                  ` · Repeat motion error ${r.repeatZeroErrorPx.toFixed(1)} px at zero, ${r.repeatLockedErrorPx.toFixed(1)} px at that offset`}
+              </p>)}
               <pre className="lab-metrics" style={{maxHeight:240,overflow:'auto'}}>{JSON.stringify(result,null,2)}</pre>
               <div className="lab-actions"><button onClick={()=>download('fieldwork-profile.json',result)}>Export profile</button>
                 {calibrationTrace.current && <button onClick={()=>download('fieldwork-calibration.json',calibrationTrace.current)}>Export calibration recording</button>}
@@ -450,7 +476,9 @@ function Laboratory() {
       </section>}
     </div>}
     {procedure && camera.current && <ContinuousCalibration camera={camera.current} runtime={runtime}
-      color={config.appearance.color} shortFinalHold={shortFinalHold} finish={completeCalibration} cancel={cancelCalibration}/>}
+      color={config.appearance.color} shortFinalHold={shortFinalHold} reversalProbes={reversalProbes}
+      coherentSettling={coherentSettling} finish={completeCalibration} cancel={cancelCalibration}
+      publishSession={setFullSession} renderConfig={renderConfig}/>}
   </div>
 }
 

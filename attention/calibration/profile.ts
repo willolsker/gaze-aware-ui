@@ -1,4 +1,5 @@
-import type { pursuitDiagnostics, recordingDiagnostics, spatialDiagnostics } from './diagnostics.ts'
+import type { pursuitDiagnostics, recordingDiagnostics, reversalDiagnostics, spatialDiagnostics } from './diagnostics.ts'
+import type { stationaryWindows } from './settling.ts'
 import type { evaluateEpisodes } from './evaluate.ts'
 import type { Transform } from '../adapters/calibration.ts'
 import type { Covariance2D } from '../episodes.ts'
@@ -27,6 +28,7 @@ export interface CalibrationProfile extends NoiseModel {
     calibratedGeneric: ReturnType<typeof evaluateEpisodes>; calibrated: ReturnType<typeof evaluateEpisodes> }
   stationaryTransform: Transform | null
   diagnostics: { recording: ReturnType<typeof recordingDiagnostics>; spatial: ReturnType<typeof spatialDiagnostics>;
+    settling?: { applied: boolean; visits: ReturnType<typeof stationaryWindows> }; reversals?: ReturnType<typeof reversalDiagnostics>;
     pursuit: ReturnType<typeof pursuitDiagnostics> | null }
   coverage: number
   settledSamples: number

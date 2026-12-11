@@ -2,6 +2,7 @@ import { identity, transformPoint, type Transform } from '../adapters/calibratio
 import type { Point } from '../engine.ts'
 import { frameAt, heldFrame, median, usable, type Pair } from './alignment.ts'
 import { captureTime, type CalibrationSession } from './session.ts'
+import { reversalTrajectory } from './score.ts'
 
 const medianOrNull = (values: number[]) => values.length ? median(values) : null
 const mean = (values: number[]) => values.reduce((sum, v) => sum + v, 0) / values.length
@@ -121,17 +122,26 @@ export function pursuitDiagnostics(s: CalibrationSession, m: Transform) {
     const intervals: { a: number; b: number }[] = []
     let a = 0
     for (let b = 1; b < samples.length; b++) {
+      if (samples[b].t - samples[b - 1].t > 150) a = b
       while (a + 1 < b && samples[a + 1].t <= samples[b].t - 210) a++
       const dt = samples[b].t - samples[a].t
       if (dt >= 165 && dt <= 300) intervals.push({ a, b })
     }
+    const zero = offsets.indexOf(0)
+    // Assign motion intervals to legs once, before trying offsets. All probes move right on the outward leg.
+    const byLeg = Map.groupBy(intervals, ({ a, b }) => {
+      const dx = (samples[b].aligned[zero].x - samples[a].aligned[zero].x) * s.width
+      return dx > 1 ? 'out' : dx < -1 ? 'back' : 'turn'
+    })
+    const out = byLeg.get('out') ?? [], back = byLeg.get('back') ?? []
     const sweep = offsets.map((lagMs, i) => {
       const summarize = (key: 'raw' | 'corrected') => {
         let cross = 0, gazePower = 0, stimulusPower = 0
         const cosines: number[] = [], along: number[] = [], across: number[] = [], speeds: number[] = []
         const errors = samples.map(p => {
           const f = p.aligned[i], residual = difference(p[key], pixels(s, f))
-          const velocity = pixels(s, { x: f.vx * 1000, y: f.vy * 1000 })
+          const v = f.submittedVelocity ?? { x: f.vx, y: f.vy }
+          const velocity = pixels(s, { x: v.x * 1000, y: v.y * 1000 })
           const speed = length(velocity)
           if (speed >= 10) {
             speeds.push(speed)
@@ -156,12 +166,44 @@ export function pursuitDiagnostics(s: CalibrationSession, m: Transform) {
           medianAlongAtOrAboveSplitPx: medianOrNull(along.filter((_, j) => speeds[j] >= speedSplit!))
         }
       }
-      return { lagMs, raw: summarize('raw'), calibrated: summarize('corrected') }
+      const legLoss = (leg: typeof intervals) => median(leg.map(({ a, b }) => {
+        const measured = difference(samples[b].corrected, samples[a].corrected)
+        const target = pixels(s, difference(samples[b].aligned[i], samples[a].aligned[i]))
+        return length(difference(measured, target))
+      }))
+      const displacementErrorPx = first.trajectory === reversalTrajectory && out.length >= 3 && back.length >= 3
+        ? (legLoss(out) + legLoss(back)) / 2 : null
+      return { lagMs, raw: summarize('raw'), calibrated: summarize('corrected'), displacementErrorPx }
     })
     const best = sweep.filter(row => row.calibrated.medianErrorPx !== null)
       .sort((a, b) => a.calibrated.medianErrorPx! - b.calibrated.medianErrorPx!)[0]
     return { segment: first.segment, trajectory: first.trajectory, pass: first.pass, heldOut: heldFrame(first),
       samples: samples.length, motionIntervals: intervals.length, lowestMedianErrorLagMs: best?.lagMs ?? null, sweep }
+  })
+}
+
+/** Select on the first excursion at each speed, then score that exact offset on the second. */
+export function reversalDiagnostics(passes: ReturnType<typeof pursuitDiagnostics>) {
+  const probes = passes.filter(p => p.trajectory === reversalTrajectory && p.heldOut)
+  if (!probes.length) return []
+  function optimum(pass: typeof probes[number] | undefined) {
+    const sweep = pass?.sweep.filter(r => r.displacementErrorPx !== null) ?? []
+    if (!sweep.length) return { lagMs: null, nearMinSpanMs: null }
+    const best = sweep.reduce((a, b) => a.displacementErrorPx! <= b.displacementErrorPx! ? a : b)
+    const near = sweep.filter(r => r.displacementErrorPx! <= best.displacementErrorPx! * 1.03 + 1e-8)
+    // A flat curve or a search-boundary minimum gives no resolved offset.
+    const resolved = (best.calibrated.motionCorrelation ?? 0) > .30 &&
+      near[0].lagMs > offsets[0] && near.at(-1)!.lagMs < offsets.at(-1)!
+    return { lagMs: resolved ? best.lagMs : null, nearMinSpanMs: near.at(-1)!.lagMs - near[0].lagMs }
+  }
+  return ['slow', 'fast'].map(speed => {
+    const first = probes.find(p => p.pass === speed + '-1'), second = probes.find(p => p.pass === speed + '-2')
+    const estimate = optimum(first), repeat = optimum(second)
+    const locked = second?.sweep.find(r => r.lagMs === estimate.lagMs), zero = second?.sweep.find(r => r.lagMs === 0)
+    return { speed, estimate, repeat,
+      repeatDifferenceMs: estimate.lagMs === null || repeat.lagMs === null ? null : repeat.lagMs - estimate.lagMs,
+      repeatZeroErrorPx: zero?.displacementErrorPx ?? null, repeatLockedErrorPx: locked?.displacementErrorPx ?? null,
+      repeatPositionAtZero: zero?.calibrated ?? null, repeatPositionAtLockedLag: locked?.calibrated ?? null }
   })
 }
 

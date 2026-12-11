@@ -26,11 +26,21 @@ self.onmessage = async ({data}) => {
       await tracker.initialize()
       self.postMessage({type:'ready'})
     }else if(data.type==='frame'){
-      const inferenceStartedAt=performance.timeOrigin+performance.now()
+      const started = performance.now()
       const r=await tracker.step(data.image,data.t/1000)
+      const finished = performance.now()
+      let details
+      if (data.details) {
+        const { eyePatch, ...result } = r
+        // The published step result includes a camera crop. Keep only its presence.
+        details = { result, eyePatchWithheld: eyePatch != null,
+          eyePatch: eyePatch == null && 'eyePatch' in r ? { value: eyePatch } : null,
+          timeOrigin: performance.timeOrigin, started, finished }
+      }
       self.postMessage({type:'result',t:data.t,face:!!r.facialLandmarks?.length,eye:r.gazeState,
         position:r.normPog,head:r.headVector,processing:r.durations?.total,
-        inferenceStartedAt,inferenceFinishedAt:performance.timeOrigin+performance.now()})
+        inferenceStartedAt:performance.timeOrigin+started,inferenceFinishedAt:performance.timeOrigin+finished,
+        ...(details ? { details } : {})})
     }
   }catch(e){self.postMessage({type:'error',message:e instanceof Error?e.message:String(e)})}
 }
